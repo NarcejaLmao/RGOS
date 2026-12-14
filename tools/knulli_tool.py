@@ -1052,6 +1052,7 @@ def cmd_cpio(a):
         ("tmp", 0o041777, 0, 0, b""),
         ("run", 0o040755, 0, 0, b""),
         ("share", 0o040755, 0, 0, b""),
+        ("mnt", 0o040755, 0, 0, b""),           # bootlog.c mounts SHARE on /mnt/rgos-share
         ("lib64", 0o120777, 0, 0, b"lib"),     # glibc built for aarch64 may look in /lib64
         ("dev/console", 0o020600, 5, 1, b""),   # kernel opens this before init runs
         ("init", 0o100755, 0, 0, init),
