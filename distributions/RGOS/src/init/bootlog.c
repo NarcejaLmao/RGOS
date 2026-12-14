@@ -9,6 +9,7 @@
 #include <sys/klog.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define LOG_MAX (192 * 1024)
@@ -120,17 +121,24 @@ static int mounted_at(const char *target)
     return found;
 }
 
+static int mkdir_ok(const char *path, mode_t mode)
+{
+    return mkdir(path, mode) == 0 || errno == EEXIST ? 0 : -1;
+}
+
 static int share_logs(void)
 {
     char dev[128];
-    mkdir("/mnt/rgos-share", 0755);
+    /* The ramdisk is a bare skeleton: create every level ourselves (older images have no /mnt at all,
+     * and a plain mkdir("/mnt/rgos-share") then fails with ENOENT, so SHARE was never mounted). */
+    if (mkdir_ok("/mnt", 0755) || mkdir_ok("/mnt/rgos-share", 0755)) return -1;
     /* Do not mistake an unmounted directory left on the root filesystem for SHARE. */
     if (!mounted_at("/mnt/rgos-share")) {
         if (find_share(dev, sizeof dev)) return -1;
         if (mount(dev, "/mnt/rgos-share", "exfat", MS_NOATIME, NULL) &&
             mount(dev, "/mnt/rgos-share", "auto", MS_NOATIME, NULL)) return -1;
     }
-    if (mkdir("/mnt/rgos-share/logs", 0777) && errno != EEXIST) return -1;
+    if (mkdir_ok("/mnt/rgos-share/logs", 0777)) return -1;
     return access("/mnt/rgos-share/logs", W_OK) ? -1 : 0;
 }
 
@@ -230,7 +238,7 @@ static void collect(int round)
 
 static void store(int round)
 {
-    if (share_logs()) return; /* SHARE may still be getting created; next snapshot retries. */
+    if (share_logs()) return; /* bootlog_run() already waited for SHARE; the next snapshot retries. */
     provision_logs();
     char path[128];
     snprintf(path, sizeof path, "/mnt/rgos-share/logs/boot.log");
@@ -250,14 +258,23 @@ static void store(int round)
     sync();
 }
 
-/* /init forks this once; it takes snapshots after 12 s, 25 s and 90 s. */
+static long uptime_s(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long)t.tv_sec;
+}
+
+/* /init forks this once; it takes snapshots after 12 s, 25 s and 90 s (since boot). On the very first boot
+ * SHARE is only created by share.c and may appear (or the exfat module load) later than that, so before
+ * each snapshot wait up to 3 minutes for SHARE to become mountable instead of dropping the snapshot. */
 void bootlog_run(void)
 {
-    static const int at[] = {12, 25, 90};
-    int slept = 0;
+    static const long at[] = {12, 25, 90};
     for (int i = 0; i < 3; i++) {
-        sleep((unsigned)(at[i] - slept));
-        slept = at[i];
+        long now = uptime_s();
+        if (now < at[i]) sleep((unsigned)(at[i] - now));
+        for (int t = 0; t < 60 && share_logs(); t++) sleep(3);
         collect(i + 1);
         /* Keep a dedicated, easy-to-find kernel log in addition to the full boot snapshot. */
         store(i + 1);
