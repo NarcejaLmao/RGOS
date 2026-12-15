@@ -1,3 +1,4 @@
 source "$BR2_EXTERNAL_RGOS_PATH/package/rgos-pkg/rgos-init/Config.in"
 source "$BR2_EXTERNAL_RGOS_PATH/package/rgos-pkg/rgos-launcher/Config.in"
 source "$BR2_EXTERNAL_RGOS_PATH/package/rgos-pkg/rgos-retroarch/Config.in"
+source "$BR2_EXTERNAL_RGOS_PATH/package/rgos-pkg/rgos-stage1/Config.in"
