@@ -138,7 +138,7 @@ def main():
     if rc == 0:
         parts, alt, lastu = read_parts(img)
         br, ud = parts["boot-resource"], parts["userdata"]
-        check(br[1] - br[0] + 1 == 131072 and ud[1] - ud[0] + 1 == 131072, "A133 layout: boot-resource and userdata shrunk to 64 MiB")
+        check(br[1] - br[0] + 1 == 262144 and ud[1] - ud[0] + 1 == 32768, "A133 layout: boot-resource keeps 128 MiB for the RG OS image, userdata shrunk to 16 MiB")
         check(parts["boot"] == (36 * MIB // SEC, 51 * MIB // SEC - 1), "A133 layout: boot untouched")
         check("SHARE" in parts and parts["SHARE"][0] >= ud[1], "A133 layout: SHARE behind userdata")
 

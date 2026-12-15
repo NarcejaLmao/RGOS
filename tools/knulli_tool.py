@@ -20,7 +20,7 @@ SECTOR = 512
 MIB = 1 << 20
 PAYLOAD_MAGIC = b"RGOSPAY1"
 PAYLOAD_HDR = 4096                  # header page in front of the payload cpio
-PAYLOAD_MAX = 128 * MIB             # boot-resource + userdata (64 MiB each), as shrunk by first-boot setup
+PAYLOAD_MAX = 128 * MIB             # the RG OS partition image: boot-resource as sized by first-boot setup (128 MiB)
 HDR_FMT = "<8s9II16s512s32s1024s"   # Android boot header v0 (+dt_size at offset 40)
 HDR_SIZE = struct.calcsize(HDR_FMT)  # 1632
 
@@ -869,6 +869,18 @@ def cmd_kmods(a):
     print(f"kernel modules : {len(kos)} modules, {sum(map(len, kos.values()))} bytes -> {dest}")
 
 
+def payload_kind(blob):
+    """What the file written to the payload partition is: a squashfs image, an ext4 image (both are mounted by
+    /init's stage 1), or the legacy raw cpio payload of older RG OS builds. None = something else."""
+    if blob[:4] == b"hsqs":
+        return "squashfs"
+    if len(blob) > 1082 and blob[1080:1082] == b"\x53\xef":
+        return "ext4"
+    if blob[:8] == PAYLOAD_MAGIC:
+        return "legacy-cpio"
+    return None
+
+
 def cmd_assemble(a):
     with open(os.path.join(a.knulli_dir, "layout.json")) as f:
         lay = json.load(f)
@@ -926,8 +938,11 @@ def cmd_assemble(a):
                 "partition to store the RetroArch payload in", 2)
         with open(a.payload, "rb") as f:
             payload = f.read()
-        if payload[:8] != PAYLOAD_MAGIC or len(payload) > PAYLOAD_MAX:
-            die("payload file is not a valid RGOS payload")
+        kind = payload_kind(payload)
+        if kind is None or len(payload) > PAYLOAD_MAX:
+            die("payload file is not a valid RG OS partition image (squashfs/ext4) or is larger than "
+                f"{PAYLOAD_MAX} B")
+        print(f"payload kind   : {kind}, {len(payload)} B")
 
     backup = None
     total = 0

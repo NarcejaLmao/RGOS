@@ -1,8 +1,19 @@
 #!/bin/sh
 # Apply the first matching RGOS update archive from SHARE/update.
 set -eu
-PATH=/bin:/sbin
-export PATH
+# This script, BusyBox and its applets live in the squashfs/ext4 partition that an update overwrites. So the first
+# pass copies them to RAM and runs from there (RGOS_UPDATE_RAM=1, PATH = the RAM copies only).
+if [ "${RGOS_UPDATE_RAM:-0}" != 1 ]; then
+    PATH=/bin:/sbin
+    export PATH
+    rt=/tmp/rgos-update-rt
+    if mkdir -p "$rt" && cp /bin/busybox "$rt/busybox" && cp "$0" "$rt/update.sh"; then
+        for a in sh sed head mount tar sha256sum find sort dd sync umount reboot mkdir rm mv basename cp sleep date ln wc cat; do
+            ln -sf busybox "$rt/$a"
+        done
+        RGOS_UPDATE_RAM=1 PATH="$rt" exec "$rt/busybox" sh "$rt/update.sh"
+    fi
+fi
 LOG=/tmp/rgos-update.log
 exec >>"$LOG" 2>&1
 echo "RGOS updater: starting ($(date 2>/dev/null || echo boot-time))"
@@ -55,6 +66,14 @@ for sys in /sys/class/block/mmcblk*p*; do
     esac
 done
 [ -b "$boot_part" ] && [ -b "$payload_part" ] || { echo "Required boot/payload partitions not found"; exit 1; }
+# The RG OS image is mounted straight from this partition, so it has to fit it (cards set up by an older RG OS
+# have 64 MiB here): refuse instead of overwriting the next partition.
+psz="$(wc -c < "$tmp/payload.bin")"
+read -r psec < "/sys/class/block/${payload_part##*/}/size"
+if [ "$psz" -gt $((psec * 512)) ]; then
+    echo "Update image ($psz B) does not fit the $PAYLOAD_PART partition ($((psec * 512)) B): re-flash the card with the full RG OS image"
+    exit 1
+fi
 sync
 if [ "$BOOT_FS" = fat ]; then
     mkdir -p /mnt/boot

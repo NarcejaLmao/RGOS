@@ -6,8 +6,10 @@ python3 projects/RGOS/tests/test_ramdisk_symlinks.py
 python3 projects/RGOS/tests/test_boot_logs.py
 python3 projects/RGOS/tests/test_updater.py
 bash scripts/fetch-frontend.sh work/rgos-frontend   # launcher tests run against the rgos-frontend repo
+echo "== RG OS squashfs/ext4 partition + stage-1 loader =="
+python3 projects/RGOS/tests/test_rootfs.py || rc_rootfs=1
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-rc=0
+rc=${rc_rootfs:-0}
 for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH" "-DRGOS_DEVICE_RG34XXSP" "-DRGOS_DEVICE_TSB"; do
     echo "== launcher: profile ${prof:--DRGOS_DEVICE_TSP} =="
     gcc -Wall -Wextra -Wno-unused-parameter $prof -Idistributions/RGOS/src/common -o "$T/dev" projects/RGOS/tests/test_device.c -lm

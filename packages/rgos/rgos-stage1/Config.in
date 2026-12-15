@@ -1,0 +1,6 @@
+config BR2_PACKAGE_RGOS_STAGE1
+	bool "rgos-stage1"
+	help
+	  RG OS boot stage 1: the only program in boot.img's ramdisk.
+	  Mounts the read-only squashfs/ext4 RG OS partition and
+	  hands over to rgos-init.
