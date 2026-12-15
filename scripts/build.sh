@@ -319,6 +319,29 @@ file_is_aarch64() {   # ELF e_machine at offset 18 = 0xB7 (183) for AArch64
     [[ "$(od -An -tx1 -j18 -N1 "$1" | tr -d ' \n')" == b7 ]]
 }
 
+# Copy the given shared libraries (and, recursively, the libraries they need) from Buildroot's target tree
+# into the payload's /lib. Libraries that are already staged are skipped. libgcc_s is optional because the
+# toolchain may not ship it separately; everything else missing is a build failure, because a core that
+# cannot resolve a library fails at launch with "cannot open shared object file".
+stage_libs() {
+    local T="$1"; shift
+    local -a queue=("$@")
+    local lib path sub
+    while ((${#queue[@]} > 0)); do
+        lib="${queue[0]}"; queue=("${queue[@]:1}")
+        [[ -n "$lib" && ! -e "$ROOTFS/lib/$lib" ]] || continue
+        path="$(find -L "$T/lib" "$T/usr/lib" "$T/lib64" -maxdepth 1 -name "$lib" 2>/dev/null | head -n1 || true)"
+        if [[ -n "$path" ]]; then
+            cp -L "$path" "$ROOTFS/lib/$lib"
+            sub="$(readelf -d "$path" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' || true)"
+            # shellcheck disable=SC2206
+            [[ -z "$sub" ]] || queue+=($sub)
+        elif [[ "$lib" != libgcc_s.so.1 ]]; then
+            die "runtime library $lib not found in Buildroot's target tree"
+        fi
+    done
+}
+
 stage_rootfs() {
     log "Staging the payload from Buildroot's target tree"
     local T="$BR_OUT/target"
@@ -348,26 +371,10 @@ stage_rootfs() {
     # prebuilt cores need the C/C++ runtime, whether RetroArch links it or not
     need="$need"$'\n'"libstdc++.so.6"$'\n'"libm.so.6"$'\n'"libdl.so.2"$'\n'"libpthread.so.0"$'\n'"librt.so.1"
     need="$need"$'\n'"ld-linux-aarch64.so.1"$'\n'"libgcc_s.so.1"
-    # stage each library and (recursively) the libraries it needs
-    local -a queue=() seen=()
-    local sub s dup
-    # shellcheck disable=SC2206
-    queue=($need)
-    while ((${#queue[@]} > 0)); do
-        lib="${queue[0]}"; queue=("${queue[@]:1}")
-        dup=0; for s in "${seen[@]:-}"; do [[ "$s" == "$lib" ]] && dup=1; done
-        ((dup)) && continue
-        seen+=("$lib")
-        path="$(find -L "$T/lib" "$T/usr/lib" "$T/lib64" -maxdepth 1 -name "$lib" 2>/dev/null | head -n1 || true)"
-        if [[ -n "$path" ]]; then
-            cp -L "$path" "$ROOTFS/lib/$lib"
-            sub="$(readelf -d "$path" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' || true)"
-            # shellcheck disable=SC2206
-            [[ -z "$sub" ]] || queue+=($sub)
-        elif [[ "$lib" != libgcc_s.so.1 ]]; then
-            die "runtime library $lib not found in Buildroot's target tree"
-        fi
-    done
+    # libgomp (OpenMP) is needed by Flycast and other multithreaded cores; RetroArch itself does not link it
+    need="$need"$'\n'"libgomp.so.1"
+    # shellcheck disable=SC2086
+    stage_libs "$T" $need
     stage_system "$T"
     ls -l "$ROOTFS/bin" "$ROOTFS/lib"
 }
@@ -445,6 +452,16 @@ stage_cores() {
         if [[ "${hdr:0:8}" != 7f454c46 || "${hdr:8:2}" != 02 || "${hdr:36:2}" != b7 ]]; then
             die "required core $c is not a 64-bit AArch64 ELF shared object"
         fi
+        # Make sure every shared library the core links against is in the payload's /lib
+        # (e.g. flycast needs libgomp.so.1). Cores are only checked here, not at runtime.
+        unzip -p "$cache/$c.zip" "$c" > "$cache/$c"
+        local -a core_needs=()
+        mapfile -t core_needs < <(readelf -d "$cache/$c" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+        stage_libs "$BR_OUT/target" "${core_needs[@]}"
+        local n
+        for n in "${core_needs[@]}"; do
+            [[ -e "$ROOTFS/lib/$n" ]] || die "core $c needs $n, which is not in the payload"
+        done
     done
 
     # Never drop a core to make the image appear successful: build_payload fails with the exact sizes
