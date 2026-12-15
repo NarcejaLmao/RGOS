@@ -15,6 +15,11 @@
 #   anything else             every module (and the common Wi-Fi/BT firmware) found, as before.
 #   KMODS_KEEP="a.ko b.ko"    override: copy only these modules, in this load order (names, no paths)
 #   FW_KEEP="fw_x.bin dir*"   override: copy only these firmware files/dirs (shell globs, relative to lib/firmware)
+#   USB_WIFI=1                add drivers (and firmware) for common OTG USB Wi-Fi dongles (Realtek rtl8xxxu/8188eu/8821cu/
+#                             88x2bu/8812au/8192eu, MediaTek mt7601u/mt76x*u, Ralink rt2800usb, Atheros ath9k_htc/carl9170)
+#                             that exist in Knulli's module tree, with their dependencies. Off by default on the Smart Pro/
+#                             Brick because the 15 MiB boot partition is tight; names missing from the tree are skipped.
+#                             USB_WIFI_KMODS="a.ko b.ko" and USB_WIFI_FW="glob ..." override the lists.
 #   KMODS_VER=4.9.191         which /lib/modules/<version> to use (default: the first one; the Knulli A133 root file
 #                             system also carries 4.9.191_v90s, which belongs to the Powkiddy V90S)
 # Checked against knulli-a133-trimui-smart-pro-scarab-20260511 (root fs = boot/knulli, a squashfs holding
@@ -29,6 +34,9 @@ if [[ -z "${KMODS_KEEP:-}" && "${DEVICE:-}" == trimui-smart-pro || "${DEVICE:-}"
     [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="boot_xr829.bin fw_xr829.bin etf_xr829.bin sdd_xr829.bin"   # the driver also opens sdd_xr829.bin: without it xradio_wlan init fails with ENOENT
 fi
 KMODS_KEEP="${KMODS_KEEP:-}"; FW_KEEP="${FW_KEEP:-}"
+USB_WIFI="${USB_WIFI:-}"
+USB_WIFI_KMODS="${USB_WIFI_KMODS:-rtl8xxxu.ko rtl8192cu.ko r8188eu.ko 8188eu.ko 8821cu.ko 88x2bu.ko 8812au.ko 8192eu.ko 8723du.ko mt7601u.ko mt76x0u.ko mt76x2u.ko rt2800usb.ko ath9k_htc.ko carl9170.ko}"
+USB_WIFI_FW="${USB_WIFI_FW:-rtlwifi rtl_nic/rtl8* mt7601u.bin mt7610* mt7662* rt2870.bin htc_9271.fw htc_7010.fw ath9k_htc carl9170-1.fw}"
 t="$(mktemp -d)"; dev="$src"; loop=""
 cleanup() { mountpoint -q "$t/p" 2>/dev/null && umount "$t/p"; [[ -n "$loop" ]] && losetup -d "$loop" || true; rm -rf "$t"; }
 trap cleanup EXIT
@@ -47,12 +55,53 @@ copy_modules() {
     done
     [[ -s "$out/modules.order" ]] || { rm -f "$out/modules.order"; return 1; }
     echo "modules (KMODS_KEEP): $(tr '\n' ' ' < "$out/modules.order")"
+    copy_usb_wifi_modules "$dir"
+}
+# copy_usb_wifi_modules <version dir>: USB_WIFI=1 adds the dongle drivers that exist in the tree. Each one is copied
+# after its dependencies (from modules.dep), and everything lands in modules.order so /init loads it in that order.
+# Loading them at boot is what makes hot-plugging a dongle later work: the USB core binds a registered driver by ID.
+copy_usb_wifi_modules() {
+    local dir="$1" m f
+    [[ -n "$USB_WIFI" ]] || return 0
+    [[ -f "$dir/modules.dep" ]] || echo "warning: no modules.dep in $dir: USB Wi-Fi modules are copied without dependencies" >&2
+    python3 - "$dir" "$out" $USB_WIFI_KMODS <<'PY'
+import os, re, shutil, sys
+d, out, want = sys.argv[1], sys.argv[2], sys.argv[3:]
+def base(n): return re.sub(r"\.(ko)(\.gz|\.xz)?$", r".ko", os.path.basename(n))
+deps, paths = {}, {}
+for root, _, files in os.walk(d):
+    for f in files:
+        if re.search(r"\.ko(\.gz|\.xz)?$", f): paths[base(f)] = os.path.join(root, f)
+dep = os.path.join(d, "modules.dep")
+if os.path.exists(dep):
+    for line in open(dep):
+        if ":" in line:
+            k, v = line.split(":", 1)
+            deps[base(k)] = [base(x) for x in v.split()]
+order, seen = [], set(open(os.path.join(out, "modules.order")).read().split()) if os.path.exists(os.path.join(out, "modules.order")) else set()
+have = set(seen)
+def add(m):
+    if m in have or m in order: return
+    for x in deps.get(m, []): add(x)
+    if m in paths: order.append(m)
+    else: print("warning: dependency %s not found in %s" % (m, d), file=sys.stderr)
+for m in want:
+    if m in paths: add(m)
+    else: print("note: USB Wi-Fi module %s not in this kernel's tree, skipped" % m, file=sys.stderr)
+with open(os.path.join(out, "modules.order"), "a") as o:
+    for m in order:
+        shutil.copy(paths[m], out)
+        o.write(m + "\n")
+print("USB Wi-Fi modules: %s" % (" ".join(order) or "(none of the dongle drivers exist in this tree)"))
+PY
+    return 0
 }
 # copy_firmware <lib/firmware dir>: the common Wi-Fi/BT blobs, or only FW_KEEP
 copy_firmware() {
     local src="$1" f
     mkdir -p "$out/firmware"
     if [[ -n "$FW_KEEP" ]]; then
+        [[ -n "$USB_WIFI" ]] && FW_KEEP="$FW_KEEP $USB_WIFI_FW"      # dongle firmware; names that do not exist only warn
         for f in $FW_KEEP; do
             # shellcheck disable=SC2086
             ( cd "$src" && for g in $f; do [[ -e "$g" ]] && cp -rL --parents "$g" "$out/firmware/" || echo "warning: firmware $g not found" >&2; done )
