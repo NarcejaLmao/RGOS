@@ -447,10 +447,26 @@ build_ramdisk() {
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/modules" ]]; then
         # the Smart Pro's boot partition is only 15 MiB: Knulli's modules must not push the boot.img out of it
-        echo "warning: ramdisk with Knulli's kernel modules is $(stat -c %s "$RD_FILE") B (> $RD_MAX B); building without them" >&2
-        echo "         (raise RD_MAX if the boot partition has room, or keep only the modules you need)" >&2
-        rm -rf "$WORK/modules-skipped"; mv "$rdx/lib/modules" "$WORK/modules-skipped"
+        echo "warning: ramdisk with Knulli's kernel modules is $(stat -c %s "$RD_FILE") B (> $RD_MAX B); keeping only the Wi-Fi modules" >&2
+        # Dropping every module made Wi-Fi vanish ("No Wi-Fi driver in this image"): keep the Wi-Fi stack and retry first.
+        rm -rf "$WORK/modules-full"; cp -a "$rdx/lib/modules" "$WORK/modules-full"
+        local wre='^(rtw|rtl|r8|8[0-9]{3}|cfg80211|mac80211|libarc4|rfkill|sunxi[-_]?wlan|bcmdhd|brcm|aic|xradio|uwe)'
+        local f b
+        for f in "$rdx"/lib/modules/*.ko; do
+            [[ -e "$f" ]] || continue; b="$(basename "$f" .ko)"
+            [[ "$b" =~ $wre ]] || rm -f "$f"
+        done
+        if [[ -f "$rdx/lib/modules/modules.load" ]]; then
+            while read -r f; do [[ -e "$rdx/lib/modules/$f" ]] && echo "$f"; done < "$rdx/lib/modules/modules.load" > "$rdx/lib/modules/modules.load.new" || true
+            mv "$rdx/lib/modules/modules.load.new" "$rdx/lib/modules/modules.load"
+        fi
         python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
+        if (( $(stat -c %s "$RD_FILE") > RD_MAX )); then
+            echo "warning: still $(stat -c %s "$RD_FILE") B (> $RD_MAX B) with Wi-Fi modules only; building without any modules" >&2
+            echo "         (raise RD_MAX if the boot partition has room)" >&2
+            rm -rf "$WORK/modules-skipped"; mv "$rdx/lib/modules" "$WORK/modules-skipped"
+            python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
+        fi
     fi
     if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/firmware" ]]; then
         # firmware blobs can be 100+ MB (the grab copies every Wi-Fi/BT blob): drop them too rather than overflow the boot partition
