@@ -30,6 +30,7 @@ A system's core must be present in `cores/` (it is preinstalled on first launch)
 | Game Boy | `gb` | gambatte | .gb .dmg .zip |
 | Game Boy Color | `gbc` | gambatte | .gbc .zip |
 | Game Boy Advance | `gba` | mGBA | .gba .agb .zip |
+| ColecoVision | `colecovision` | Gearcoleco | .col .cv .bin .rom .zip |
 | Game Gear | `gamegear` | Genesis Plus GX | .gg .bin .zip |
 | Sega Master System | `mastersystem` | Genesis Plus GX | .sms .bin .zip |
 | Sega Genesis | `genesis` | Genesis Plus GX | .md .mdx .gen .smd .bin .zip |
@@ -67,3 +68,5 @@ era, FBNeo and current MAME use their own current sets, and MAME 2003-Plus uses 
 ## Logs
 
 Diagnostic logs are stored in `SHARE/logs/` so they can be opened directly from a computer. Boot, kernel, init, updater, SHARE, module-loader, launcher and Wi-Fi diagnostics are collected during startup. `retroarch.log` is populated when RetroArch is launched for a game. Logs are appended incrementally and are not cleared by later boot snapshots.
+
+**ColecoVision BIOS:** Gearcoleco needs the ColecoVision BIOS as `bios/colecovision.rom` on the SHARE partition. RG OS does not ship it; supply your own copy.
