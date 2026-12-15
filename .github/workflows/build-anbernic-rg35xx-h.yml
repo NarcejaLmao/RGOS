@@ -66,6 +66,8 @@ jobs:
 
       - name: Install Buildroot host dependencies
         run: |
+          # Runner image ships a Microsoft apt repo that can 403 and fail update
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential patch perl rsync wget cpio unzip bc file xz-utils python3 git curl squashfs-tools
 
