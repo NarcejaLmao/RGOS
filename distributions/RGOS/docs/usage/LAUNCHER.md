@@ -37,7 +37,9 @@ Favorites and history are plain text files, `SHARE/config/favorites.txt` and
   - **Home layout**: choose how many buttons sit in a row (2, 3 or 4; L/R or A), show or hide each home button (A) and reorder them (L = up, R = down). **Settings** can't be hidden, so you can always get back here. **Reset layout** restores the default.
 
 - **Connectivity**: **Wi-Fi** switch, **Network** (scan with X, connect with A; secured networks ask
-  for the password, 8 to 63 characters) and **Forget network**. The network is saved in
+  for the password, 8 to 63 characters), **Test connection** (checks that you are connected, have an
+  IP address and can reach the internet by address and by name, and says which step failed) and
+  **Forget network**. The network is saved in
   `SHARE/config/wifi.conf`. The Wi-Fi driver is bundled for the Smart Pro; if it cannot start, the
   status line says why and `SHARE/logs/wifi.log` has details.
 
