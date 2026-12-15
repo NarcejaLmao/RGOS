@@ -90,3 +90,30 @@ the launcher, verifies the archive checksums and device target, updates the boot
 RetroArch payload partitions, moves the archive into `SHARE/update/applied`, and
 reboots. Use only the archive built for the exact device and keep power connected
 during the update. Do not interrupt the update.
+
+## The RG OS partition (squashfs / ext4)
+
+`boot.img` only contains Knulli's kernel plus a ~1 MB static stage-1 loader
+(`distributions/RGOS/src/init/stage1.c`). Everything else - the real `/init`, `rgos-launcher`,
+BusyBox, RetroArch, the glibc runtime, Knulli's kernel modules/firmware and the preinstalled cores -
+is packed into one read-only image that is written to the payload partition of the SD card
+(`boot-resource`; `userdata` on the Smart Pro S). At boot, stage 1 waits for that partition, mounts it
+on `/rgos` (squashfs, then ext4), links `/bin /sbin /lib` and the contents of `/etc` into it and
+`exec`s `/rgos/init`. Nothing is unpacked into RAM any more.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ROOTFS_FS` | `squashfs` | `squashfs` (needs `mksquashfs`) or `ext4` (needs `mkfs.ext4` from e2fsprogs >= 1.43; no journal, read-only) |
+| `ROOTFS_COMP` | `gzip` | squashfs compressor: `gzip`, `xz`, `zstd`, `lzo`, `lz4` - the kernel needs the matching decompressor |
+| `ROOTFS_MAX` | 128 MiB | largest image; the build fails (it never drops cores) if the image is bigger |
+
+Install the tools with `apt install squashfs-tools e2fsprogs`.
+
+Notes:
+
+* First-boot setup now keeps a 128 MiB `boot-resource` partition for the image (and shrinks `userdata` to
+  16 MiB). Cards that were set up by an older RG OS have 64 MiB there: re-flash them with the full
+  image. The in-place updater refuses an update image that does not fit the partition.
+* The updater copies itself and BusyBox to RAM before it overwrites the partition it is running from.
+* If stage 1 cannot find or mount the partition it prints the reason on the console/UART, feeds the
+  watchdog for two minutes and then reboots.
