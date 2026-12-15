@@ -34,6 +34,13 @@
 #     boot-resource area (the 128 MiB that first-boot setup keeps as the shrunk boot-resource +
 #     userdata partitions) and /init unpacks it into RAM the first time a game is started.
 #
+# RG OS partition (squashfs / ext4): since this version NOTHING of RG OS except a ~1 MB stage-1 loader is stored in
+# boot.img. The real /init, rgos-launcher, BusyBox, RetroArch, the glibc runtime, kernel modules, firmware and the
+# preinstalled cores are packed into one read-only file system image (squashfs by default, ext4 with ROOTFS_FS=ext4)
+# that is written to the payload partition of the SD card ("boot-resource"; "userdata" on the Smart Pro S).
+# The ramdisk's /init (distributions/RGOS/src/init/stage1.c) finds that partition by name, mounts it on /rgos and
+# hands over to /rgos/init; /bin, /sbin, /lib and /etc are symlinks into it, so nothing is unpacked into RAM.
+#
 # Knulli's own ramdisk and rootfs are never used or written to the image.
 #
 # RG OS userland = Buildroot. All target software (the /init launcher, RetroArch with the rgos
@@ -60,6 +67,12 @@
 #          BOOT_FS=raw              boot partition format: raw = bare Android boot image (default),
 #                                   fat = FAT32 with BOOT.IMG (U-Boot env is patched to fatload it)
 #          BOOT_MMC=0               U-Boot mmc device the SD card is (fatload mmc <dev>:<part>)
+#          ROOTFS_FS=squashfs       file system of the RG OS partition: squashfs (read-only, compressed; needs
+#                                   mksquashfs) or ext4 (needs mkfs.ext4 from e2fsprogs >= 1.43). The kernel needs
+#                                   the matching driver; stage 1 tries both when mounting.
+#          ROOTFS_COMP=gzip         squashfs compressor: gzip (always in the kernel), xz, zstd, lzo
+#          ROOTFS_MAX=134217728     largest allowed image in bytes (the 128 MiB boot-resource partition that first-boot
+#                                   setup creates); the build fails instead of dropping cores when it is exceeded
 #          RA_REF=<sha>             RetroArch git commit/tag to build (default: pinned commit)
 #          BUILDROOT_VERSION=2025.02  Buildroot release to build the userland with
 #          BUILDROOT_SHA256=...     optional sha256 of the Buildroot tarball (checked when set)
@@ -109,6 +122,9 @@ KNULLI_IMG_URL="${KNULLI_IMG_URL:-https://github.com/knulli-cfw/knulli-linux/rel
 KNULLI_ENV="${KNULLI_ENV:-1}"
 BOOT_FS="${BOOT_FS:-raw}"
 BOOT_MMC="${BOOT_MMC:-0}"
+ROOTFS_FS="${ROOTFS_FS:-squashfs}"
+ROOTFS_COMP="${ROOTFS_COMP:-gzip}"
+ROOTFS_MAX="${ROOTFS_MAX:-$((128 * 1024 * 1024))}"
 BUILDROOT_VERSION="${BUILDROOT_VERSION:-2025.02}"
 BUILDROOT_URL="${BUILDROOT_URL:-https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.xz}"
 BUILDROOT_SHA256="${BUILDROOT_SHA256:-}"
@@ -151,8 +167,8 @@ TOOLS="$ROOT/tools"          # our build scripts (in the repo)
 GEN="$WORK/gen"              # generated sources (upcase.h)
 KNULLI_DIR="$WORK/knulli"    # downloaded, untrusted data
 RD_FILE="$WORK/ramdisk.cpio.gz"
-PAYLOAD_FILE="$WORK/payload.bin"   # RetroArch + core + libs, stored raw on the SD card (not in boot.img)
-ROOTFS="$WORK/rootfs"        # payload tree (RetroArch, core, libs, config) picked out of Buildroot's target/
+PAYLOAD_FILE="$WORK/payload.bin"   # the RG OS partition image (squashfs/ext4), stored raw at the start of the payload partition
+ROOTFS="$WORK/rootfs"        # content of the RG OS partition (init, launcher, BusyBox, RetroArch, libs, modules, cores)
 BR_SRC="$WORK/buildroot"     # Buildroot source tree
 BR_OUT="$WORK/br-out"        # Buildroot output (target/, build/, host/)
 EXT="$WORK/br2-external"     # generated BR2_EXTERNAL tree (defconfig + rgos-* packages)
@@ -165,11 +181,15 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 check_deps() {
     [[ "$BOOT_FS" == fat || "$BOOT_FS" == raw ]] || die "BOOT_FS must be fat or raw (got '$BOOT_FS')"
     [[ "$BOOT_MMC" =~ ^[0-9]+$ ]] || die "BOOT_MMC must be a number (got '$BOOT_MMC')"
+    [[ "$ROOTFS_FS" == squashfs || "$ROOTFS_FS" == ext4 ]] || die "ROOTFS_FS must be squashfs or ext4 (got '$ROOTFS_FS')"
+    [[ "$ROOTFS_COMP" =~ ^(gzip|xz|zstd|lzo|lz4)$ ]] || die "ROOTFS_COMP must be gzip, xz, zstd, lzo or lz4 (got '$ROOTFS_COMP')"
+    [[ "$ROOTFS_MAX" =~ ^[0-9]+$ ]] || die "ROOTFS_MAX must be a number of bytes (got '$ROOTFS_MAX')"
     local missing=() c
-    for c in curl git make python3 gzip sha256sum tar xz gcc g++ patch perl rsync wget cpio unzip bc file readelf od; do
+    for c in curl git make python3 gzip sha256sum tar xz gcc g++ patch perl rsync wget cpio unzip bc file readelf od \
+             "$([[ "$ROOTFS_FS" == squashfs ]] && echo mksquashfs || echo mkfs.ext4)"; do
         command -v "$c" >/dev/null 2>&1 || missing+=("$c")
     done
-    ((${#missing[@]} == 0)) || die "missing tools: ${missing[*]}"
+    ((${#missing[@]} == 0)) || die "missing tools: ${missing[*]} (Debian/Ubuntu: apt install squashfs-tools e2fsprogs)"
 }
 
 # ---------------------------------------------------------------------------
@@ -279,17 +299,17 @@ build_buildroot() {
     if ((incremental)); then
         # Buildroot rsyncs a local-source package once and never looks at it again, so edits to our own
         # packages would be ignored. "-rebuild" re-runs that rsync (only changed files are copied, so make
-        # only recompiles those) and the build + install steps. The three RG OS packages are cheap to
+        # only recompiles those) and the build + install steps. The four RG OS packages are cheap to
         # re-link; every third-party package (toolchain, openssl, curl, wpa_supplicant, ...) is reused.
         ((stale_ra)) && make "${args[@]}" rgos-retroarch-dirclean
         local pkg
-        for pkg in rgos-init rgos-launcher rgos-retroarch; do
+        for pkg in rgos-init rgos-stage1 rgos-launcher rgos-retroarch; do
             make "${args[@]}" "${pkg}-rebuild"
         done
     fi
     make "${args[@]}"
     local f
-    for f in opt/rgos/init opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/etc/retroarch.cfg; do
+    for f in opt/rgos/init opt/rgos/stage1 opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/etc/retroarch.cfg; do
         [[ -f "$BR_OUT/target/$f" ]] || die "Buildroot did not produce target/$f"
     done
     file_is_aarch64 "$BR_OUT/target/opt/rgos/bin/retroarch" || die "RetroArch was not built for aarch64"
@@ -348,7 +368,48 @@ stage_rootfs() {
             die "runtime library $lib not found in Buildroot's target tree"
         fi
     done
+    stage_system "$T"
     ls -l "$ROOTFS/bin" "$ROOTFS/lib"
+}
+
+# The parts that used to be in the boot ramdisk: the real /init, the launcher, BusyBox (+ applet links), the updater
+# and Knulli's kernel modules. They now live in the RG OS partition image, next to RetroArch.
+stage_system() {
+    local T="$1"
+    mkdir -p "$ROOTFS/sbin"
+    cp "$T/opt/rgos/init" "$ROOTFS/init"
+    chmod 0755 "$ROOTFS/init"
+    : > "$ROOTFS/.rgosfs"        # stage 1 refuses a partition without this marker
+    cp "$T/opt/rgos/bin/rgos-launcher" "$ROOTFS/bin/rgos-launcher"
+    sed -e "s|@DEVICE@|$DEVICE|g" -e "s|@PAYLOAD_PART@|$PAYLOAD_PART|g" \
+        -e "s|@BOOT_FS@|$BOOT_FS|g" "$ROOT/distributions/RGOS/src/init/rgos-update.sh.in" > "$ROOTFS/sbin/rgos-update"
+    chmod 0755 "$ROOTFS/sbin/rgos-update"
+    [[ -x "$T/bin/busybox" ]] || die "Buildroot BusyBox is missing; required for boot-time updates"
+    # Keep BusyBox static: the updater runs a RAM copy of it while it overwrites the partition it came from.
+    if readelf -l "$T/bin/busybox" 2>/dev/null | grep -q 'Requesting program interpreter'; then
+        die "Buildroot BusyBox is dynamically linked; the updater needs a static one (see projects/RGOS/buildroot/busybox.fragment)"
+    fi
+    cp -L "$T/bin/busybox" "$ROOTFS/bin/busybox"
+    local applet
+    for applet in sh sed head mount tar sha256sum find sort dd sync umount reboot \
+                  mkdir rm mv basename cp sleep date ln wc cat; do
+        ln -sf busybox "$ROOTFS/bin/$applet"
+    done
+    ln -sf ../bin/busybox "$ROOTFS/sbin/reboot"
+    # Knulli's own kernel modules (display, input, ...): /init loads whatever is in /lib/modules
+    local kargs=()
+    if [[ -n "${KMODS_DIR:-}" ]]; then
+        local d
+        for d in $KMODS_DIR; do kargs+=(--extra-dir "$d"); done    # space separated list allowed
+    fi
+    python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$ROOTFS" "${kargs[@]}"
+    if [[ ( "$RGOS_DEVICE" == tsp || "$RGOS_DEVICE" == tsb ) && ! -f "$ROOTFS/lib/modules/xradio_wlan_tsp.ko" ]]; then
+        echo "warning: no xradio_wlan_tsp.ko in the image: Wi-Fi will say 'No Wi-Fi driver loaded' on this build." >&2
+        echo "         Knulli keeps the Smart Pro's XR829 Wi-Fi driver in its root file system, not in its ramdisk. Get it with" >&2
+        echo "           sudo DEVICE=trimui-smart-pro tools/grab_kmods.sh <knulli-a133-trimui-smart-pro .img> kmods" >&2
+        echo "         and rebuild with KMODS_DIR=\$PWD/kmods (the CI workflow does this by default)." >&2
+    fi
+    chmod -R a+rX "$ROOTFS"
 }
 
 stage_cores() {
@@ -386,105 +447,67 @@ stage_cores() {
         fi
     done
 
-    # The payload partition is fixed at 128 MiB. Never drop a core to make the
-    # image appear successful: fail with the exact required/available sizes.
-    local budget used=0 sz
-    budget=$((128 * 1024 * 1024 - 4096 - 4 * 1024 * 1024 - $(du -sb "$ROOTFS" | cut -f1)))
-    ((budget > 0)) || die "base payload already exceeds the available payload area ($budget bytes left)"
+    # Never drop a core to make the image appear successful: build_payload fails with the exact sizes
+    # when the RG OS partition image does not fit ROOTFS_MAX.
+    local used=0 sz
     while read -r sz c; do
         c="${c##*/}"
-        ((used + sz <= budget)) || die "all ${#cores[@]} required cores need $((used + sz)) bytes, but only $budget bytes are available; reduce payload size or increase the payload partition"
         cp "$cache/$c" "$out/$c"
         used=$((used + sz))
     done < <(stat -c '%s %n' "$cache"/*.zip | sort -n)
     local installed
     installed="$(find "$out" -maxdepth 1 -type f -name '*.zip' | wc -l)"
     [[ "$installed" -eq "${#cores[@]}" ]] || die "core staging incomplete: staged $installed of ${#cores[@]} required packages"
-    echo "preinstalled cores: $installed/${#cores[@]} packages, $used B (budget $budget B)"
+    echo "preinstalled cores: $installed/${#cores[@]} packages, $used B"
 }
 
 build_ramdisk() {
-    log "Packing the ramdisk (/init + rgos-launcher, both built by Buildroot)"
+    log "Packing the stage-1 ramdisk (rgos-stage1 only; the rest is in the RG OS partition image)"
+    local st1="$BR_OUT/target/opt/rgos/stage1"
+    [[ -x "$st1" ]] || die "Buildroot did not build rgos-stage1"
+    # The ramdisk carries no libc, so stage 1 has to be statically linked (rgos-stage1.mk).
+    if readelf -l "$st1" 2>/dev/null | grep -q 'Requesting program interpreter'; then
+        die "rgos-stage1 is dynamically linked; the ramdisk has no C library"
+    fi
+    cp "$st1" "$WORK/init"
     local rdx="$WORK/ramdisk-extra"
     rm -rf "$rdx"
-    mkdir -p "$rdx/bin" "$rdx/sbin"
-    sed -e "s|@DEVICE@|$DEVICE|g" -e "s|@PAYLOAD_PART@|$PAYLOAD_PART|g" \
-        -e "s|@BOOT_FS@|$BOOT_FS|g" "$ROOT/distributions/RGOS/src/init/rgos-update.sh.in" > "$rdx/sbin/rgos-update"
-    chmod 0755 "$rdx/sbin/rgos-update"
-    # The init ramdisk is intentionally tiny and does not otherwise carry a shell.
-    # Ship Buildroot's BusyBox plus the applet links needed by the updater.
-    [[ -x "$BR_OUT/target/bin/busybox" ]] || die "Buildroot BusyBox is missing; required for boot-time updates"
-    # The ramdisk carries no libc, so BusyBox has to be statically linked (busybox.fragment).
-    if readelf -l "$BR_OUT/target/bin/busybox" 2>/dev/null | grep -q 'Requesting program interpreter'; then
-        die "Buildroot BusyBox is dynamically linked; the ramdisk needs a static one (see projects/RGOS/buildroot/busybox.fragment)"
-    fi
-    cp -L "$BR_OUT/target/bin/busybox" "$rdx/bin/busybox"
-    local applet
-    for applet in sh sed head mount tar sha256sum find sort dd sync umount reboot \
-                  mkdir rm mv basename cp sleep date; do
-        ln -sf busybox "$rdx/bin/$applet"
-    done
-    ln -sf ../bin/busybox "$rdx/sbin/reboot"
-    cp "$BR_OUT/target/opt/rgos/bin/rgos-launcher" "$rdx/bin/rgos-launcher"
-    # Knulli's own kernel modules (display, input, ...): /init loads whatever is in /lib/modules
-    local kargs=()
-    if [[ -n "${KMODS_DIR:-}" ]]; then
-        local d
-        for d in $KMODS_DIR; do kargs+=(--extra-dir "$d"); done    # space separated list allowed
-    fi
-    python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$rdx" "${kargs[@]}"
-    if [[ ( "$RGOS_DEVICE" == tsp || "$RGOS_DEVICE" == tsb ) && ! -f "$rdx/lib/modules/xradio_wlan_tsp.ko" ]]; then
-        echo "warning: no xradio_wlan_tsp.ko in the ramdisk: Wi-Fi will say 'No Wi-Fi driver loaded' on this build." >&2
-        echo "         Knulli keeps the Smart Pro's XR829 Wi-Fi driver in its root file system, not in its ramdisk. Get it with" >&2
-        echo "           sudo DEVICE=trimui-smart-pro tools/grab_kmods.sh <knulli-a133-trimui-smart-pro .img> kmods" >&2
-        echo "         and rebuild with KMODS_DIR=\$PWD/kmods (the CI workflow does this by default)." >&2
-    fi
-    cp "$BR_OUT/target/opt/rgos/init" "$WORK/init"
-    if [[ "$RGOS_DEVICE" == tsps ]]; then RD_MAX="${RD_MAX:-48000000}"
-    elif [[ "$RGOS_DEVICE" == rg35xxh ]]; then RD_MAX="${RD_MAX:-3300000}"   # 20 MiB boot partition, ~17.6 MB of it is kernel + headers
-    elif [[ "$RGOS_DEVICE" == rg34xxsp ]]; then RD_MAX="${RD_MAX:-4000000}"  # 21 MiB boot partition, ~17.7 MB of it is kernel + headers
-    else RD_MAX="${RD_MAX:-3850000}"; fi   # S: boot partition is sized to fit
+    mkdir -p "$rdx/rgos"         # mount point of the RG OS partition
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
-    if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/modules" ]]; then
-        # the Smart Pro's boot partition is only 15 MiB: Knulli's modules must not push the boot.img out of it
-        echo "warning: ramdisk with Knulli's kernel modules is $(stat -c %s "$RD_FILE") B (> $RD_MAX B); keeping only the Wi-Fi modules" >&2
-        # Dropping every module made Wi-Fi vanish ("No Wi-Fi driver in this image"): keep the Wi-Fi stack and retry first.
-        rm -rf "$WORK/modules-full"; cp -a "$rdx/lib/modules" "$WORK/modules-full"
-        local wre='^(8[0-9]{3}[a-z]?s|cfg80211|mac80211|libarc4|rfkill|sunxi[-_]?wlan|bcmdhd|aic8800|xradio)'   # SDIO radios only; keep in sync with WIFI_RE in tools/grab_kmods.sh
-        local f b
-        for f in "$rdx"/lib/modules/*.ko; do
-            [[ -e "$f" ]] || continue; b="$(basename "$f" .ko)"
-            [[ "$b" =~ $wre ]] || rm -f "$f"
-        done
-        if [[ -f "$rdx/lib/modules/modules.load" ]]; then
-            while read -r f; do [[ -e "$rdx/lib/modules/$f" ]] && echo "$f"; done < "$rdx/lib/modules/modules.load" > "$rdx/lib/modules/modules.load.new" || true
-            mv "$rdx/lib/modules/modules.load.new" "$rdx/lib/modules/modules.load"
-        fi
-        python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
-        if (( $(stat -c %s "$RD_FILE") > RD_MAX )); then
-            echo "warning: still $(stat -c %s "$RD_FILE") B (> $RD_MAX B) with Wi-Fi modules only; building without any modules" >&2
-            echo "         (raise RD_MAX if the boot partition has room)" >&2
-            rm -rf "$WORK/modules-skipped"; mv "$rdx/lib/modules" "$WORK/modules-skipped"
-            python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
-        fi
-    fi
-    if (( $(stat -c %s "$RD_FILE") > RD_MAX )) && [[ -d "$rdx/lib/firmware" ]]; then
-        # firmware blobs can be 100+ MB (the grab copies every Wi-Fi/BT blob): drop them too rather than overflow the boot partition
-        echo "warning: ramdisk is still $(stat -c %s "$RD_FILE") B (> $RD_MAX B); building without /lib/firmware" >&2
-        echo "         (set FW_KEEP in tools/grab_kmods.sh to ship only the firmware your Wi-Fi/BT chip needs)" >&2
-        rm -rf "$WORK/firmware-skipped"; mv "$rdx/lib/firmware" "$WORK/firmware-skipped"
-        python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
-    fi
-    log "Size report (ramdisk must be <= ~3.8 MB for a 15 MiB boot partition)"
+    log "Size report (boot.img only carries the kernel + this ramdisk)"
     ls -l "$RD_FILE" | awk '{printf "%10d  %s\n", $5, $NF}'
-    if (( $(stat -c %s "$RD_FILE") > RD_MAX )); then
-        echo "warning: ramdisk is larger than $RD_MAX B; the final boot.img will probably not fit partition 1" >&2
+    if (( $(stat -c %s "$RD_FILE") > 2000000 )); then
+        echo "warning: the stage-1 ramdisk is unexpectedly large ($(stat -c %s "$RD_FILE") B)" >&2
     fi
 }
 
+# The RG OS partition image: the whole ROOTFS tree as a read-only squashfs (default) or ext4 file system.
 build_payload() {
-    log "Packing the RetroArch payload (goes behind the boot partition, not into boot.img)"
-    python3 -I "$TOOLS/knulli_tool.py" payload --extra "$ROOTFS" --output "$PAYLOAD_FILE"
+    log "Building the RG OS partition image ($ROOTFS_FS) from $ROOTFS"
+    rm -f "$PAYLOAD_FILE"
+    case "$ROOTFS_FS" in
+        squashfs)
+            mksquashfs "$ROOTFS" "$PAYLOAD_FILE" -noappend -all-root -no-xattrs -no-progress \
+                -comp "$ROOTFS_COMP" -b 131072 >/dev/null
+            [[ "$(head -c4 "$PAYLOAD_FILE")" == hsqs ]] || die "mksquashfs did not produce a squashfs image"
+            ;;
+        ext4)
+            # no journal: the partition is mounted read-only and must mount cleanly after any power loss
+            local need kib
+            need="$(du -sb "$ROOTFS" | cut -f1)"
+            kib=$(( (need + need / 8 + 16 * 1024 * 1024 + 1048575) / 1048576 * 1024 ))
+            truncate -s "${kib}K" "$PAYLOAD_FILE"
+            mkfs.ext4 -q -F -L rgosfs -m 0 -O ^has_journal -E root_owner=0:0 -d "$ROOTFS" "$PAYLOAD_FILE" \
+                || die "mkfs.ext4 failed (needs e2fsprogs >= 1.43 for -d)"
+            [[ "$(od -An -tx1 -j1080 -N2 "$PAYLOAD_FILE" | tr -d ' \n')" == 53ef ]] || die "mkfs.ext4 did not produce an ext4 image"
+            ;;
+    esac
+    local sz
+    sz="$(stat -c %s "$PAYLOAD_FILE")"
+    if (( sz > ROOTFS_MAX )); then
+        die "the RG OS partition image is $sz B but only $ROOTFS_MAX B fit the partition (ROOTFS_FS=$ROOTFS_FS, tree $(du -sb "$ROOTFS" | cut -f1) B). Use ROOTFS_FS=squashfs, ROOTFS_COMP=xz, a smaller KMODS_DIR firmware set, or PREINSTALL_CORES=0"
+    fi
+    echo "RG OS partition image: $sz B of $ROOTFS_MAX B ($((sz * 100 / ROOTFS_MAX)) %)"
 }
 
 fetch_knulli() {
