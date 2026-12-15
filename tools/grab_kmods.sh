@@ -33,6 +33,15 @@ if [[ -z "${KMODS_KEEP:-}" && "${DEVICE:-}" == trimui-smart-pro || "${DEVICE:-}"
     KMODS_KEEP="xradio_mac_tsp.ko xradio_core_tsp.ko xradio_wlan_tsp.ko"
     [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="boot_xr829.bin fw_xr829.bin etf_xr829.bin sdd_xr829.bin"   # the driver also opens sdd_xr829.bin: without it xradio_wlan init fails with ENOENT
 fi
+# H700 (RG35XX-H / RG34XX-SP): Knulli's whole module tree is far bigger than the boot partition's ramdisk budget (build.sh then
+# threw ALL modules and firmware away: "No Wi-Fi driver in this image"). Copy only the Wi-Fi/rfkill stack (+ its modules.dep
+# dependencies) and the Realtek firmware. KMODS_ALL=1 restores the old copy-everything behaviour.
+WIFI_RE="${WIFI_RE:-^(rtw|rtl|r8|8[0-9]{3}|cfg80211|mac80211|libarc4|rfkill|sunxi[-_]?wlan|bcmdhd|brcm|aic|xradio|uwe)}"
+WIFI_ONLY=""
+if [[ -z "${KMODS_KEEP:-}" && -z "${KMODS_ALL:-}" && ( "${DEVICE:-}" == anbernic-rg35xx-h || "${DEVICE:-}" == anbernic-rg34xx-sp ) ]]; then
+    WIFI_ONLY=1
+    [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="rtw88 rtlwifi rtl_bt rtl8821* rtl8723* rtl8822* rtl8188* regulatory.db regulatory.db.p7s"
+fi
 KMODS_KEEP="${KMODS_KEEP:-}"; FW_KEEP="${FW_KEEP:-}"
 USB_WIFI="${USB_WIFI:-}"
 USB_WIFI_KMODS="${USB_WIFI_KMODS:-rtl8xxxu.ko rtl8192cu.ko r8188eu.ko 8188eu.ko 8821cu.ko 88x2bu.ko 8812au.ko 8192eu.ko 8723du.ko mt7601u.ko mt76x0u.ko mt76x2u.ko rt2800usb.ko ath9k_htc.ko carl9170.ko}"
@@ -43,9 +52,41 @@ trap cleanup EXIT
 if [[ -f "$src" ]]; then loop="$(losetup -fP --show "$src")"; dev="$loop"; fi
 mkdir -p "$t/p" "$out"
 found=0
+# copy_wifi_modules <version dir>: modules whose name matches WIFI_RE plus everything modules.dep says they need, deps first
+copy_wifi_modules() {
+    local dir="$1"
+    python3 - "$dir" "$out" "$WIFI_RE" <<'PY'
+import os, re, shutil, sys
+d, out, rx = sys.argv[1:4]
+rx = re.compile(rx)
+base = lambda n: re.sub(r"\.(gz|xz)$", "", os.path.basename(n))
+paths, dep = {}, {}
+for root, _, fs in os.walk(d):
+    for f in fs:
+        if re.search(r"\.ko(\.gz|\.xz)?$", f): paths[base(f)] = os.path.join(root, f)
+dd = next((os.path.join(r, "modules.dep") for r, _, fs in os.walk(d) if "modules.dep" in fs), None)
+if dd:
+    for l in open(dd, errors="replace"):
+        if ":" in l:
+            k, _, v = l.partition(":"); dep[base(k.strip())] = [base(x) for x in v.split()]
+order = []
+def add(m):
+    if m in order or m not in paths: return
+    for x in dep.get(m, []): add(x)                 # dependencies first
+    order.append(m)
+for m in sorted(paths):
+    if rx.search(m): add(m)
+if not order: sys.exit(1)
+os.makedirs(out, exist_ok=True)
+for m in order: shutil.copy(paths[m], os.path.join(out, os.path.basename(paths[m])))
+open(os.path.join(out, "modules.order"), "w").write("\n".join(order) + "\n")
+print("Wi-Fi modules (%d): %s" % (len(order), " ".join(order)))
+PY
+}
 # copy_modules <version dir>: everything, or only KMODS_KEEP (in that order; modules.order records it for /init)
 copy_modules() {
     local dir="$1" m f
+    if [[ -n "$WIFI_ONLY" ]]; then copy_wifi_modules "$dir" && return 0; echo "warning: no Wi-Fi modules matched $WIFI_RE in $dir; copying everything" >&2; fi
     if [[ -z "$KMODS_KEEP" ]]; then cp -r "$dir/." "$out/"; return 0; fi
     : > "$out/modules.order"
     for m in $KMODS_KEEP; do
