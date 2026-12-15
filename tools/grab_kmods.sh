@@ -36,11 +36,15 @@ fi
 # H700 (RG35XX-H / RG34XX-SP): Knulli's whole module tree is far bigger than the boot partition's ramdisk budget (build.sh then
 # threw ALL modules and firmware away: "No Wi-Fi driver in this image"). Copy only the Wi-Fi/rfkill stack (+ its modules.dep
 # dependencies) and the Realtek firmware. KMODS_ALL=1 restores the old copy-everything behaviour.
-WIFI_RE="${WIFI_RE:-^(rtw|rtl|r8|8[0-9]{3}|cfg80211|mac80211|libarc4|rfkill|sunxi[-_]?wlan|bcmdhd|brcm|aic|xradio|uwe)}"
+# Only the SDIO radio drivers (RTL8821CS on the RG35XX-H/RG34XX-SP; Knulli's S03modules insmods just 8821cs.ko). The old pattern
+# (^rtw|^rtl|^8[0-9]{3}|...) also pulled in every USB dongle driver (rtlwifi, rtl8192cu, 8812au, 8188eu: ~21 MB, ~6.4 MB gzipped),
+# which blew the 3.3 MB ramdisk budget, so build.sh dropped ALL modules. 8821cs.ko alone is ~1 MB gzipped. It has no module
+# dependencies (cfg80211/rfkill are built into the kernel) and embeds its firmware. USB dongles: use USB_WIFI=1 / WIFI_RE=... instead.
+WIFI_RE="${WIFI_RE:-^(8[0-9]{3}[a-z]?s|cfg80211|mac80211|libarc4|rfkill|sunxi[-_]?wlan|bcmdhd|aic8800|xradio)}"
 WIFI_ONLY=""
 if [[ -z "${KMODS_KEEP:-}" && -z "${KMODS_ALL:-}" && ( "${DEVICE:-}" == anbernic-rg35xx-h || "${DEVICE:-}" == anbernic-rg34xx-sp ) ]]; then
     WIFI_ONLY=1
-    [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="rtw88 rtlwifi rtl_bt rtl8821* rtl8723* rtl8822* rtl8188* regulatory.db regulatory.db.p7s"
+    [[ -n "${FW_KEEP:-}" ]] || FW_KEEP="regulatory.db regulatory.db.p7s"   # 8821cs embeds its Wi-Fi firmware; Knulli names the BT dir rtlbt (not rtl_bt) and BT is not loaded here
 fi
 KMODS_KEEP="${KMODS_KEEP:-}"; FW_KEEP="${FW_KEEP:-}"
 USB_WIFI="${USB_WIFI:-}"
