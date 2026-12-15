@@ -1,9 +1,22 @@
 #!/usr/bin/env python3
 """Regression checks for SHARE update-folder provisioning."""
+import os, sys, tempfile
 from pathlib import Path
 root = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(root / "tools"))
+import knulli_tool as kt
+with tempfile.TemporaryDirectory() as d:          # the ramdisk packer must mark /sbin/rgos-update executable
+    os.makedirs(f"{d}/sbin")
+    Path(f"{d}/sbin/rgos-update").write_text("#!/bin/sh\n")
+    modes = {e[0]: e[1] for e in kt.collect_extra(d, set())}
+build = (root / "scripts/build.sh").read_text()
 updater = (root / "distributions/RGOS/src/init/rgos-update.sh.in").read_text()
 checks = {
+    "ramdisk packs /sbin/rgos-update as executable (0755)": modes.get("sbin/rgos-update") == 0o100755,
+    "waits for the SD card partitions before looking for SHARE": "sleep 1" in updater and "partitions after" in updater,
+    "ramdisk ships the sleep applet the updater uses": " sleep " in build.replace("\n", " ") or "sleep date" in build,
+    "init logs why the updater did not run": "updater exit status" in (root / "distributions/RGOS/src/init/init.c").read_text() and "cannot run /sbin/rgos-update" in (root / "distributions/RGOS/src/init/init.c").read_text(),
+    "SHARE/update is also created by the boot logger on first boot": 'mkdir_ok("/mnt/rgos-share/update"' in (root / "distributions/RGOS/src/init/bootlog.c").read_text(),
     "creates SHARE/update after mounting SHARE": 'mkdir -p /mnt/share/update' in updater and updater.index('mkdir -p /mnt/share/update') > updater.index('mount "$share_part" /mnt/share'),
     "searches for tar archives in the created folder": "find /mnt/share/update -maxdepth 1 -type f -name '*.tar'" in updater,
     "reports and exits cleanly if folder creation fails": 'Could not create SHARE/update' in updater,

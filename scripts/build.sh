@@ -421,7 +421,7 @@ build_ramdisk() {
     cp -L "$BR_OUT/target/bin/busybox" "$rdx/bin/busybox"
     local applet
     for applet in sh sed head mount tar sha256sum find sort dd sync umount reboot \
-                  mkdir rm mv basename cp; do
+                  mkdir rm mv basename cp sleep date; do
         ln -sf busybox "$rdx/bin/$applet"
     done
     ln -sf ../bin/busybox "$rdx/sbin/reboot"

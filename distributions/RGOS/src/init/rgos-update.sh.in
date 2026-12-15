@@ -7,6 +7,16 @@ LOG=/tmp/rgos-update.log
 exec >>"$LOG" 2>&1
 echo "RGOS updater: starting ($(date 2>/dev/null || echo boot-time))"
 mkdir -p /mnt/share /mnt/boot
+# /init starts this right after mounting /sys: the SD card may not be probed yet, so wait (up to ~20 s)
+# for its partitions to show up. When they are there but none is SHARE (first boot), do not wait any more.
+i=0
+while [ "$i" -lt 20 ]; do
+    set -- /sys/class/block/mmcblk*p*
+    [ -e "$1/uevent" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+echo "RGOS updater: partitions after ${i}s: $*"
 share_part=""
 for sys in /sys/class/block/mmcblk*p*; do
     [ -e "$sys/uevent" ] || continue

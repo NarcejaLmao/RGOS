@@ -189,11 +189,13 @@ int main(void)
     pid_t update_pid = fork();
     if (update_pid == 0) {
         execl("/sbin/rgos-update", "rgos-update", (char *)NULL);
+        fprintf(stderr, "RGOS init: cannot run /sbin/rgos-update: %s\n", strerror(errno));
         _exit(127);
     }
     if (update_pid > 0) {
         int update_status = 0;
         while (waitpid(update_pid, &update_status, WNOHANG) == 0) nap(250);
+        fprintf(stderr, "RGOS init: updater exit status %d\n", WIFEXITED(update_status) ? WEXITSTATUS(update_status) : -1);
         if (WIFEXITED(update_status) && WEXITSTATUS(update_status) == 10) power(0);
     }
     fprintf(stderr, "RGOS init: updater finished; starting SHARE setup\n");

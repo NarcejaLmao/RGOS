@@ -138,6 +138,9 @@ static int share_logs(void)
         if (mount(dev, "/mnt/rgos-share", "exfat", MS_NOATIME, NULL) &&
             mount(dev, "/mnt/rgos-share", "auto", MS_NOATIME, NULL)) return -1;
     }
+    /* the update drop folder: first boot has no SHARE when the updater runs, so create it here too */
+    (void)mkdir_ok("/mnt/rgos-share/update", 0777);
+    (void)mkdir_ok("/mnt/rgos-share/update/applied", 0777);
     if (mkdir_ok("/mnt/rgos-share/logs", 0777)) return -1;
     return access("/mnt/rgos-share/logs", W_OK) ? -1 : 0;
 }

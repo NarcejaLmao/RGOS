@@ -1034,7 +1034,7 @@ def collect_extra(extra, have):
                 mode = 0o120777
                 data = os.fsencode(os.readlink(path))
             else:
-                mode = 0o100755 if name.split("/")[0] in ("bin", "lib") else 0o100644
+                mode = 0o100755 if name.split("/")[0] in ("bin", "sbin", "lib") else 0o100644
                 with open(path, "rb") as f:
                     data = f.read()
             ents.append((name, mode, 0, 0, data))
