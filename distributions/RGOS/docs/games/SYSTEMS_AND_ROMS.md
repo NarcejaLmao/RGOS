@@ -30,6 +30,7 @@ A system's core must be present in `cores/` (it is preinstalled on first launch)
 | Game Boy | `gb` | gambatte | .gb .dmg .zip |
 | Game Boy Color | `gbc` | gambatte | .gbc .zip |
 | Game Boy Advance | `gba` | mGBA | .gba .agb .zip |
+| Commodore 64 | `c64` | VICE x64 | .d64 .d71 .d81 .g64 .x64 .t64 .tap .prg .p00 .crt .m3u .zip |
 | ColecoVision | `colecovision` | Gearcoleco | .col .cv .bin .rom .zip |
 | Game Gear | `gamegear` | Genesis Plus GX | .gg .bin .zip |
 | Sega Master System | `mastersystem` | Genesis Plus GX | .sms .bin .zip |
@@ -70,3 +71,5 @@ era, FBNeo and current MAME use their own current sets, and MAME 2003-Plus uses 
 Diagnostic logs are stored in `SHARE/logs/` so they can be opened directly from a computer. Boot, kernel, init, updater, SHARE, module-loader, launcher and Wi-Fi diagnostics are collected during startup. `retroarch.log` is populated when RetroArch is launched for a game. Logs are appended incrementally and are not cleared by later boot snapshots.
 
 **ColecoVision BIOS:** Gearcoleco needs the ColecoVision BIOS as `bios/colecovision.rom` on the SHARE partition. RG OS does not ship it; supply your own copy.
+
+**Commodore 64:** VICE x64 is started with the gamepad as joystick only (no keyboard), so games that need typing or keys cannot be played. The core normally needs no external BIOS.
