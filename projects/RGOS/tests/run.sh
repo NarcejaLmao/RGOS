@@ -8,6 +8,7 @@ python3 projects/RGOS/tests/test_updater.py
 bash scripts/fetch-frontend.sh work/rgos-frontend   # launcher tests run against the rgos-frontend repo
 echo "== RG OS squashfs/ext4 partition + stage-1 loader =="
 python3 projects/RGOS/tests/test_rootfs.py || rc_rootfs=1
+python3 projects/RGOS/tests/test_colecovision.py || rc_rootfs=1
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 rc=${rc_rootfs:-0}
 for prof in "" "-DRGOS_DEVICE_TSPS" "-DRGOS_DEVICE_RG35XXH" "-DRGOS_DEVICE_RG34XXSP" "-DRGOS_DEVICE_TSB"; do
