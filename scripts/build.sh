@@ -450,7 +450,7 @@ build_ramdisk() {
         echo "warning: ramdisk with Knulli's kernel modules is $(stat -c %s "$RD_FILE") B (> $RD_MAX B); keeping only the Wi-Fi modules" >&2
         # Dropping every module made Wi-Fi vanish ("No Wi-Fi driver in this image"): keep the Wi-Fi stack and retry first.
         rm -rf "$WORK/modules-full"; cp -a "$rdx/lib/modules" "$WORK/modules-full"
-        local wre='^(rtw|rtl|r8|8[0-9]{3}|cfg80211|mac80211|libarc4|rfkill|sunxi[-_]?wlan|bcmdhd|brcm|aic|xradio|uwe)'
+        local wre='^(8[0-9]{3}[a-z]?s|cfg80211|mac80211|libarc4|rfkill|sunxi[-_]?wlan|bcmdhd|aic8800|xradio)'   # SDIO radios only; keep in sync with WIFI_RE in tools/grab_kmods.sh
         local f b
         for f in "$rdx"/lib/modules/*.ko; do
             [[ -e "$f" ]] || continue; b="$(basename "$f" .ko)"

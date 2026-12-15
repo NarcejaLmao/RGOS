@@ -88,6 +88,7 @@ jobs:
           ls -l "$img"
           sudo DEBUG=1 DEVICE="$DEVICE" bash tools/grab_kmods.sh "$img" "$PWD/kmods"
           sudo chown -R "$(id -u):$(id -g)" kmods
+          test -f kmods/8821cs.ko || echo "::warning::no 8821cs.ko grabbed from the Knulli image: Wi-Fi will be unavailable"
           echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
 
       - name: Upload the grabbed kernel modules
