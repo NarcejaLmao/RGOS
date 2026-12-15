@@ -220,6 +220,24 @@ int main(void)
             { FILE *bd = fopen(f, "w"); if (bd) { fputs("ledcolor=99\n", bd); fclose(bd); } }
             led_color = 3; tz_load();
             check(led_color == 0, "led: out-of-range value falls back to the default");
+            {   /* the colour reaches the led_anim files: solid (effect 4), endless, enabled */
+                char ld[200], lf[260], lb[64];
+                snprintf(ld, sizeof ld, "%s/leds", cd); mkdir(ld, 0777);
+                const char *const nm[] = {"effect_rgb_hex_lr", "effect_cycles_lr", "effect_duration_lr", "effect_lr", "effect_enable"};
+                for (int i = 0; i < 5; i++) { snprintf(lf, sizeof lf, "%s/%s", ld, nm[i]); FILE *t = fopen(lf, "w"); if (t) fclose(t); }
+                const char *old = led_dir; led_dir = ld;
+                led_color = 1; led_dirty = 1;
+                int rc = led_apply();
+                snprintf(lf, sizeof lf, "%s/effect_rgb_hex_lr", ld); lb[0] = 0;
+                FILE *t = fopen(lf, "r"); if (t) { if (!fgets(lb, sizeof lb, t)) lb[0] = 0; fclose(t); }
+                check(rc == 0 && !led_dirty && !strncmp(lb, "FF0000", 6), "led: apply writes the colour as RRGGBB and clears the dirty flag");
+                snprintf(lf, sizeof lf, "%s/effect_lr", ld); lb[0] = 0;
+                t = fopen(lf, "r"); if (t) { if (!fgets(lb, sizeof lb, t)) lb[0] = 0; fclose(t); }
+                check(lb[0] == '4', "led: static effect selected");
+                led_dir = "/nonexistent/led_anim"; led_dirty = 1;
+                check(led_apply() < 0 && !led_dirty, "led: no controller -> reports failure, does not retry forever");
+                led_dir = old;
+            }
 #else
             { struct row rw; memset(&rw, 0, sizeof rw); cust_row(2, &rw); check(!strcmp(rw.value, "Not available"), "led: row says Not available on evdev devices"); }
             led_change(1);
