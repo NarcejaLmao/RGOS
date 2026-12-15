@@ -5,9 +5,9 @@
  *    and whose GPT is exactly the Knulli layout (boot, env, env-redund, boot-resource,
  *    userdata) with an Android boot image at the start of "boot". Anything else is skipped.
  *  - boot / env / env-redund stay exactly where they are. boot-resource and userdata (5 GiB +
- *    512 MiB in Knulli's table, only used as raw storage for the RetroArch payload, which sits in
- *    their first 128 MiB) are shrunk to 64 MiB each; SHARE
- *    takes all the space behind them.
+ *    512 MiB in Knulli's table) are shrunk: boot-resource keeps its first 128 MiB, which hold the
+ *    RG OS squashfs/ext4 image that stage 1 mounts (a partition of its own, not a raw region), and
+ *    userdata (unused) to 16 MiB; SHARE takes all the space behind them.
  *  - Crash safe: the file system is written first, the GPT entry last. If power is lost before
  *    the GPT commit, the next boot simply starts over. If a valid exFAT volume of the right
  *    size is already there (card re-flashed), it is adopted instead of formatted, so SHARE
@@ -316,12 +316,15 @@ static int share_do(int fd, int test)
                 uint64_t end = g64(ent + (size_t)keep[k] * esz + 40) + 1;
                 if (end > cursor) cursor = end;
             }
+        /* boot-resource holds the RG OS squashfs/ext4 image (stage 1 mounts it as a partition, so it has to be one
+         * contiguous partition of at least the 128 MiB image limit); userdata is unused now. */
         int shrink[2] = {i4, i5};
+        static const uint64_t shrink_sectors[2] = {262144, 32768};              /* 128 MiB, 16 MiB */
         for (int k = 0; k < 2; k++)
             if (shrink[k] >= 0) {
                 uint64_t s = align_up(cursor, 2048);
-                ent_set(ent + (size_t)shrink[k] * esz, s, s + 131072 - 1);       /* 64 MiB */
-                cursor = s + 131072;
+                ent_set(ent + (size_t)shrink[k] * esz, s, s + shrink_sectors[k] - 1);
+                cursor = s + shrink_sectors[k];
             }
     }
     uint64_t sh_start = align_up(cursor, 8192);                                 /* 4 MiB aligned */
