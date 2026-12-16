@@ -122,9 +122,20 @@ static int locate(const char *want, char *dev, size_t dn)
             snprintf(p, sizeof p, "/sys/class/block/mmcblk%dp%d/uevent", n, k);
             f = fopen(p, "r");
             if (!f) continue;
-            while (fgets(line, sizeof line, f))
-                if (!strncasecmp(line, "PARTNAME=", 9) && !strncasecmp(line + 9, want, wl) &&
-                    (line[9 + wl] == '\n' || !line[9 + wl])) hit = 1;
+            while (fgets(line, sizeof line, f)) {
+                if (strncasecmp(line, "PARTNAME=", 9)) continue;
+                /* The kernel's sysfs uevent representation quotes GPT labels on some versions:
+                 * PARTNAME="boot-resource". Older kernels emit PARTNAME=boot-resource.
+                 * Accept both forms; comparing the raw value made stage 1 miss the payload
+                 * partition and sit on a black screen until its watchdog/reboot path fired. */
+                char *value = line + 9;
+                size_t len = strcspn(value, "\r\n");
+                if (len >= 2 && value[0] == '"' && value[len - 1] == '"') {
+                    value++;
+                    len -= 2;
+                }
+                if (len == wl && !strncasecmp(value, want, wl)) hit = 1;
+            }
             fclose(f);
             if (hit) { snprintf(dev, dn, "/dev/mmcblk%dp%d", n, k); return 0; }
         }
