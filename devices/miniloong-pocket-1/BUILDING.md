@@ -7,7 +7,7 @@ For a native Ubuntu 24.04 build, install the packages listed in the workflow, th
 ```sh
 DEVICE=miniloong-pocket-1 \
 ROOTFS_FS=squashfs ROOTFS_COMP=gzip ROOTFS_MAX=1073741824 \
-PREINSTALL_CORES=0 \
+PREINSTALL_CORES=1 \
 bash ./scripts/build.sh
 ```
 
@@ -20,3 +20,10 @@ The supplied asset archive contains `uboot.img` (a 4 MiB RK3566 FIT image), but 
 The image must be tested on a removable SD card with a recoverable stock backup. Do not write it to internal eMMC. Validate the bootloader handoff and serial console before treating it as a release image.
 
 The initial device profile uses Linux evdev input and does not drive guessed power GPIOs. Controls, display rotation, audio, Wi-Fi/Bluetooth, suspend, and shutdown still require physical-device validation.
+
+
+## Included software and hardware-module limitations
+
+The GitHub Actions workflow sets `PREINSTALL_CORES=1`. It downloads every core listed by the RGOS frontend's core table, validates each AArch64 shared object and its required shared libraries, and places the core ZIP packages in the RGOS system image for first-boot installation. A missing or invalid core fails the build instead of silently producing a partial core set.
+
+The supplied MiniLoong bundle contains a kernel image and device trees, but no matching `/lib/modules` tree or standalone kernel-module archive. The build therefore cannot safely invent or reuse modules from another SoC/kernel build. Wi-Fi and any other hardware requiring loadable modules remain unavailable until a module bundle built for this exact kernel is supplied. Kernel built-in drivers continue to work without a module bundle.
