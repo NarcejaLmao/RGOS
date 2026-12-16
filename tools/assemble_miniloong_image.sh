@@ -37,12 +37,22 @@ cat > "$OUTDIR/miniloong.sfdisk" <<PARTS
 label: gpt
 unit: sectors
 
-start=$BOOT_START, size=$BOOT_SECTORS, type=U, name="BOOT"
-start=$RES_START, size=$RES_SECTORS, type=8300, name="RESOURCE"
-start=$ROOT_START, size=$ROOT_SECTORS, type=8300, name="RGOS"
-start=$SHARE_START, size=$SHARE_SECTORS, type=0700, name="SHARE"
+start=$BOOT_START, size=$BOOT_SECTORS, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="BOOT"
+start=$RES_START, size=$RES_SECTORS, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="RESOURCE"
+start=$ROOT_START, size=$ROOT_SECTORS, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="RGOS"
+start=$SHARE_START, size=$SHARE_SECTORS, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="SHARE"
 PARTS
-sfdisk "$IMAGE" < "$OUTDIR/miniloong.sfdisk"
+# Keep partition types as canonical GPT type GUIDs. util-linux sfdisk versions
+# differ in their handling of short aliases such as 8300/0700 in script mode.
+# Validate the calculated geometry before asking sfdisk to commit the table.
+(( BOOT_START >= 34 )) || { echo "BOOT overlaps GPT metadata" >&2; exit 1; }
+(( RES_START == BOOT_START + BOOT_SECTORS )) || { echo "RESOURCE start is not contiguous" >&2; exit 1; }
+(( ROOT_START == RES_START + RES_SECTORS )) || { echo "RGOS start is not contiguous" >&2; exit 1; }
+(( SHARE_START == ROOT_START + ROOT_SECTORS )) || { echo "SHARE start is not contiguous" >&2; exit 1; }
+(( SHARE_SECTORS > 0 )) || { echo "SHARE partition has no space" >&2; exit 1; }
+echo "Writing MiniLoong GPT partition table:"
+cat "$OUTDIR/miniloong.sfdisk"
+sfdisk --no-reread "$IMAGE" < "$OUTDIR/miniloong.sfdisk"
 # The supplied bundle contains a 4 MiB RK3566 FIT U-Boot, but no idbloader.img.
 # The common 8 MiB FIT placement is experimental and does not prove BootROM startup.
 dd if="$DEVICE_DIR/uboot.img" of="$IMAGE" bs=512 seek=16384 conv=notrunc,fsync status=none
