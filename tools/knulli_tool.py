@@ -1032,7 +1032,16 @@ def cmd_assemble(a):
             die("the TrimUI Smart Pro custom layout embeds the ramdisk in boot.img; separate ramdisk partitions are disabled", 2)
         head, pl, total, backup = trimui_smart_pro_gpt(
             head, lay, len(boot), len(payload) if payload else 0, len(env) if env else 0)
+        # The custom GPT relocates boot-resource after the preserved boot/env
+        # partitions. Update every offset used below before writing the payload;
+        # otherwise the GPT points at the new location while the filesystem image
+        # is written at KNULLI's old boot-resource offset (stage 1 then cannot find
+        # /.rgosfs and the handheld appears to boot to a black screen).
+        lay["p1_offset"], lay["p1_size"] = pl["boot"]
+        lay["p2_offset"], lay["p2_size"] = pl["env"]
+        lay["res_offset"], lay["res_size"] = pl["boot-resource"]
         print("RGOS Smart Pro layout: boot + env + boot-resource; SHARE is created on first boot")
+        print(f"  boot-resource payload offset: {lay['res_offset']} bytes ({lay['res_offset'] // MIB} MiB)")
     elif a.compact:
         head, pl, total, backup = compact_gpt(head, lay, len(boot), len(rd_img) if rd_img else 0,
                                               len(payload) if payload else 0, len(env) if env else 0)

@@ -6,7 +6,7 @@ TOOL = os.environ.get("TOOL", os.path.join(HERE, "..", "..", "..", "tools", "knu
 sys.path.insert(0, os.path.dirname(TOOL))
 import knulli_tool as kt
 MIB = 1 << 20
-assert kt.PAYLOAD_MAX == 128 * MIB, "payload capacity must cover the 117 MiB RetroArch build"
+assert kt.PAYLOAD_MAX == 512 * MIB, "tool safety ceiling must cover Smart Pro S payloads; per-device limits are enforced by build.sh"
 
 def test_cpio_preserves_busybox_applet_symlinks():
     with tempfile.TemporaryDirectory() as d:
@@ -74,7 +74,7 @@ def make(layout, path):
         gz.write(chunks[off]); pos = off + len(chunks[off])
     gz.close(); f.close()
 
-def run(layout, name):
+def run(layout, name, tsp_layout=False):
     d = tempfile.mkdtemp()
     make(layout, f"{d}/k.img.gz")
     out = f"{d}/o"
@@ -100,16 +100,21 @@ def run(layout, name):
                            "--cmdline", "console=ttyAS0", "--output", f"{d}/new.img"], stdout=subprocess.DEVNULL)
     r = subprocess.run([sys.executable, TOOL, "assemble", "--knulli-dir", out, "--boot", f"{d}/new.img",
                         "--output", f"{d}/final.img", "--payload", f"{d}/pay", "--ramdisk", f"{d}/rd",
-                        "--payload-part", "userdata" if has_rd else "boot-resource", "--compact", "1" if has_rd else "0"], capture_output=True, text=True)
+                        "--payload-part", "userdata" if has_rd else "boot-resource", "--compact", "1" if has_rd else "0",
+                        "--tsp-layout", "1" if tsp_layout else "0"], capture_output=True, text=True)
     print(r.stdout + r.stderr)
     assert r.returncode == 0
     fin = open(f"{d}/final.img", "rb")
-    if has_rd:                                   # compacted: offsets come from the new GPT, not Knulli's
+    if has_rd or tsp_layout:                     # rebuilt GPT: offsets come from the new table
         np = {q["name"]: q["start"] * 512 for q in kt.parse_partitions(fin.read(4 * MIB))}
-        lay.update(p1_offset=np["boot"], p2_offset=np["env"], rd_offset=np["ramdisk"], data_offset=np["userdata"],
-                   res_offset=np["boot-resource"])
+        lay.update(p1_offset=np["boot"], p2_offset=np["env"], res_offset=np["boot-resource"])
+        if has_rd:
+            lay.update(rd_offset=np["ramdisk"], data_offset=np["userdata"])
     fin.seek(lay["p1_offset"]); assert fin.read(8) == b"ANDROID!"
     fin.seek(lay["p2_offset"]); assert fin.read(7) == b"ENVMARK"
+    if tsp_layout:
+        fin.seek(lay["res_offset"]); assert fin.read(8) == b"RGOSPAY1", "Smart Pro payload not written at its relocated GPT partition"
+        assert lay["res_offset"] != 63 * MIB, "Smart Pro payload unexpectedly stayed at the old KNULLI offset"
     if has_rd:
         fin.seek(lay["rd_offset"]); assert fin.read(2) == b"\x1f\x8b", "our ramdisk not in Knulli's ramdisk partition"
         assert fin.read(1) is not None
@@ -132,6 +137,7 @@ A = [("boot", 16 * MIB, 15 * MIB), ("env", 31 * MIB, 16 * MIB), ("env-redund", 4
      ("boot-resource", 63 * MIB, 64 * MIB), ("userdata", 127 * MIB, 32 * MIB)]
 if __name__ == "__main__":
     rc_s = run(S, "Smart Pro S layout (boot-resource, env, boot, ramdisk, userdata)")
-    rc_a = run(A, "Smart Pro / A133 layout (boot, env, env-redund, boot-resource, userdata)")
-    print("RESULT: S rc=%s  A133 rc=%s" % (rc_s, rc_a))
-    sys.exit(1 if (rc_s or rc_a) else 0)
+    rc_a = run(A, "Smart Pro / A133 legacy layout (boot, env, env-redund, boot-resource, userdata)")
+    rc_tsp = run(A, "Smart Pro RGOS-owned compact GPT layout", tsp_layout=True)
+    print("RESULT: S rc=%s  A133 rc=%s  TSP custom GPT rc=%s" % (rc_s, rc_a, rc_tsp))
+    sys.exit(1 if (rc_s or rc_a or rc_tsp) else 0)

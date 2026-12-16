@@ -21,6 +21,3 @@ The supplied archive does not contain a disk image or GPT/partition map. Thus
 these assets can be staged and validated, but a flashable SD image still needs a
 verified RK3566 partition layout/bootloader environment. The build must not guess
 those sector offsets.
-
-
-The standard CI build preinstalls the complete set of cores declared by the RGOS frontend. The supplied KNULLI asset ZIP does not include a matching kernel-module tree, so hardware requiring loadable modules (including Wi-Fi, if its driver is modular) needs a matching module bundle before it can be enabled.
