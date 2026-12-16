@@ -29,17 +29,17 @@ def test_cpio_preserves_busybox_applet_symlinks():
 test_cpio_preserves_busybox_applet_symlinks()
 
 
-def gpt(parts, total):
+def gpt(parts, total, elba=2):
     img = bytearray(total)
     img[510:512] = b"\x55\xaa"
     img[512:520] = b"EFI PART"
-    struct.pack_into("<QII", img, 512 + 72, 2, 128, 128)
+    struct.pack_into("<QII", img, 512 + 72, elba, 128, 128)
     for i, (name, start, size) in enumerate(parts):
         e = bytearray(128)
         e[0:16] = b"\x01" * 16
         struct.pack_into("<QQ", e, 32, start // 512, (start + size) // 512 - 1)
         e[56:56 + 2 * len(name)] = name.encode("utf-16-le")
-        img[1024 + 128 * i:1024 + 128 * (i + 1)] = e
+        img[elba * 512 + 128 * i:elba * 512 + 128 * (i + 1)] = e
     return img
 
 def bootimg():
@@ -47,12 +47,13 @@ def bootimg():
                 saddr=3, taddr=4, page=2048, osver=0, name=bytes(16), extra=bytes(1024))
     return kt.build_bootimg(info, b"OLDRD", "console=ttyAS0 cma=64M root=/dev/x")
 
-def make(layout, path):
-    """layout: [(name, start, size)]; boot gets a boot.img, env gets a marker."""
+def make(layout, path, elba=2):
+    """layout: [(name, start, size)]; boot gets a boot.img, env gets a marker.
+    elba: LBA of the GPT entry array (Allwinner/Knulli images keep it at 160, not the textbook 2)."""
     end = max(s + z for _, s, z in layout)
     f = open(path, "wb")
     gz = gzip.GzipFile(fileobj=f, mode="wb", compresslevel=1)
-    img = gpt(layout, 4 * MIB)
+    img = gpt(layout, 4 * MIB, elba)
     pos = 0
     def put(off, data):
         nonlocal pos
@@ -74,9 +75,28 @@ def make(layout, path):
         gz.write(chunks[off]); pos = off + len(chunks[off])
     gz.close(); f.close()
 
-def run(layout, name, tsp_layout=False):
+def check_gpt(img, label, src_elba):
+    """Strict GPT check a firmware/kernel would do: header CRC, entry array CRC at the LBA the header names."""
+    total = len(img) // 512
+    for lba, alt in ((1, total - 1), (total - 1, 1)):
+        h = bytearray(img[lba * 512:lba * 512 + 92])
+        assert h[:8] == b"EFI PART", f"{label}: no GPT header at LBA {lba}"
+        stored = struct.unpack_from("<I", h, 16)[0]; struct.pack_into("<I", h, 16, 0)
+        assert zlib.crc32(bytes(h)) & 0xFFFFFFFF == stored, f"{label}: header CRC at LBA {lba}"
+        cur, a = struct.unpack_from("<QQ", h, 24)
+        assert (cur, a) == (lba, alt), f"{label}: header LBAs {cur}/{a}"
+        first, last = struct.unpack_from("<QQ", h, 40)
+        el, n, sz, ecrc = struct.unpack_from("<QIII", h, 72)
+        if lba == 1:
+            assert el == src_elba, f"{label}: primary header points its entries at LBA {el}, but they live at LBA {src_elba}"
+        arr = img[el * 512:el * 512 + n * sz]
+        assert zlib.crc32(arr) & 0xFFFFFFFF == ecrc, f"{label}: entry array CRC at LBA {el} (header at LBA {lba})"
+        used = [(struct.unpack_from("<QQ", arr[i * sz:(i + 1) * sz], 32)) for i in range(n) if any(arr[i * sz:i * sz + 16])]
+        assert used and all(first <= s0 <= e0 <= last for s0, e0 in used), f"{label}: partitions outside usable range"
+
+def run(layout, name, tsp_layout=False, elba=2):
     d = tempfile.mkdtemp()
-    make(layout, f"{d}/k.img.gz")
+    make(layout, f"{d}/k.img.gz", elba)
     out = f"{d}/o"
     r = subprocess.run([sys.executable, TOOL, "fetch", "--url", f"file://{d}/k.img.gz", "--outdir", out, "--env", "1"],
                        capture_output=True, text=True)
@@ -123,6 +143,8 @@ def run(layout, name, tsp_layout=False):
     else:
         fin.seek(lay["res_offset"]); assert fin.read(8) == b"RGOSPAY1"
     fin.seek(0); assert fin.read(520)[512:520] == b"EFI PART"
+    if tsp_layout:
+        check_gpt(open(f"{d}/final.img", "rb").read(), name, elba)
     if has_rd:
         size = os.path.getsize(f"{d}/final.img")
         assert size < 100 * MIB, f"compacted S image still {size >> 20} MiB"
@@ -139,5 +161,6 @@ if __name__ == "__main__":
     rc_s = run(S, "Smart Pro S layout (boot-resource, env, boot, ramdisk, userdata)")
     rc_a = run(A, "Smart Pro / A133 legacy layout (boot, env, env-redund, boot-resource, userdata)")
     rc_tsp = run(A, "Smart Pro RGOS-owned compact GPT layout", tsp_layout=True)
-    print("RESULT: S rc=%s  A133 rc=%s  TSP custom GPT rc=%s" % (rc_s, rc_a, rc_tsp))
-    sys.exit(1 if (rc_s or rc_a or rc_tsp) else 0)
+    rc_tsp160 = run(A, "Smart Pro RGOS-owned compact GPT layout, entries at LBA 160 like Knulli's real image", tsp_layout=True, elba=160)
+    print("RESULT: S rc=%s  A133 rc=%s  TSP custom GPT rc=%s/%s" % (rc_s, rc_a, rc_tsp, rc_tsp160))
+    sys.exit(1 if (rc_s or rc_a or rc_tsp or rc_tsp160) else 0)

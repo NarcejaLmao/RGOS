@@ -322,8 +322,15 @@ static int share_do(int fd, int test)
         for (int k = 0; k < 2; k++)
             if (shrink[k] >= 0) {
                 uint64_t s = align_up(cursor, 2048);
-                ent_set(ent + (size_t)shrink[k] * esz, s, s + shrink_sectors[k] - 1);
-                cursor = s + shrink_sectors[k];
+                uint8_t *pe = ent + (size_t)shrink[k] * esz;
+                uint64_t n = shrink_sectors[k];
+                /* build.sh sizes boot-resource to fit the payload (payload + 1 MiB, never below 128 MiB). If it is
+                 * already at `s` and a little bigger than the default, keep its size: cutting it would truncate the squashfs
+                 * and the next boot would fail to mount it. */
+                if (k == 0 && g64(pe + 32) == s && g64(pe + 40) + 1 - s > n && g64(pe + 40) + 1 - s <= 133120 * 2)
+                    n = g64(pe + 40) + 1 - s;       /* <= 130 MiB: ours (ROOTFS_MAX 128 MiB + 1 MiB), not Knulli's multi-GiB one */
+                ent_set(pe, s, s + n - 1);
+                cursor = s + n;
             }
     }
     uint64_t sh_start = align_up(cursor, 8192);                                 /* 4 MiB aligned */

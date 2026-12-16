@@ -703,6 +703,11 @@ def compact_gpt(head, lay, boot_len, rd_len, pay_len, env_len):
     arr = b"".join(bytes(e) for e in ents)
     ecrc = zlib.crc32(arr) & 0xFFFFFFFF
     disk_guid = bytes(h[512 + 56:512 + 72])
+    # Allwinner keeps the primary entry array at LBA `elba` (160 on Knulli's image), clear of boot0 (LBA 256)
+    # and boot_package, and the first usable LBA is where the retained boot partition starts. The header
+    # must keep pointing at the array where it really is; naming the textbook LBA 2 here left the firmware
+    # and the kernel reading an empty table, so no partition (not even `boot`) could be found.
+    first_usable = struct.unpack_from("<Q", h, 512 + 40)[0]
 
     def header(cur_lba, alt_lba, ent_lba):
         g = bytearray(SECTOR)
@@ -770,6 +775,11 @@ def trimui_smart_pro_gpt(head, lay, boot_len, pay_len, env_len):
     arr = b"".join(bytes(e) for e in entries)
     ecrc = zlib.crc32(arr) & 0xFFFFFFFF
     disk_guid = bytes(h[512 + 56:512 + 72])
+    # Allwinner keeps the primary entry array at LBA `elba` (160 on Knulli's image), clear of boot0 (LBA 256)
+    # and boot_package, and the first usable LBA is where the retained boot partition starts. The header
+    # must keep pointing at the array where it really is; naming the textbook LBA 2 here left the firmware
+    # and the kernel reading an empty table, so no partition (not even `boot`) could be found.
+    first_usable = struct.unpack_from("<Q", h, 512 + 40)[0]
     last_part = payload_start + payload_size - 1
     total_sectors = ((last_part + 1) * SECTOR + 33 * SECTOR + MIB - 1) // MIB * (MIB // SECTOR)
     total_sectors += MIB // SECTOR
@@ -778,12 +788,12 @@ def trimui_smart_pro_gpt(head, lay, boot_len, pay_len, env_len):
     def make_header(cur, alt, ent_lba):
         g = bytearray(SECTOR)
         g[:8] = b"EFI PART"
-        struct.pack_into("<IIIIQQQQ", g, 8, 0x00010000, 92, 0, 0, cur, alt, 34, last_usable)
+        struct.pack_into("<IIIIQQQQ", g, 8, 0x00010000, 92, 0, 0, cur, alt, first_usable, last_usable)
         g[56:72] = disk_guid
         struct.pack_into("<QIII", g, 72, ent_lba, nent, esz, ecrc)
         struct.pack_into("<I", g, 16, zlib.crc32(bytes(g[:92])) & 0xffffffff)
         return bytes(g)
-    h[512:1024] = make_header(1, last_lba, 2)
+    h[512:1024] = make_header(1, last_lba, elba)
     # Keep a valid protective MBR whose size matches the newly generated image.
     h[446 + 4] = 0xEE
     struct.pack_into("<II", h, 446 + 8, 1, min(last_lba, 0xFFFFFFFF))

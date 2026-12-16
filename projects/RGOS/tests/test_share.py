@@ -142,6 +142,18 @@ def main():
         check(parts["boot"] == (36 * MIB // SEC, 51 * MIB // SEC - 1), "A133 layout: boot untouched")
         check("SHARE" in parts and parts["SHARE"][0] >= ud[1], "A133 layout: SHARE behind userdata")
 
+    # --- RGOS-owned Smart Pro layout (boot, env, boot-resource; no env-redund/userdata); payload partition of 129 MiB ---
+    r_parts = [("boot", 36 * MIB, 15 * MIB), ("env", 51 * MIB, MIB), ("boot-resource", 52 * MIB, 129 * MIB)]
+    img = f"{d}/r.img"
+    make(img, r_parts, 2048, 181)
+    rc, out = run_share(bin_, img)
+    check(rc == 0 and "done" in out, f"RGOS TSP layout: share job runs and finishes (rc={rc})")
+    if rc == 0:
+        parts, alt, lastu = read_parts(img)
+        br = parts["boot-resource"]
+        check(br == (52 * MIB // SEC, 181 * MIB // SEC - 1), "RGOS TSP layout: a 129 MiB payload partition is not cut back to 128 MiB")
+        check("SHARE" in parts and parts["SHARE"][0] > br[1], "RGOS TSP layout: SHARE behind boot-resource")
+
     # --- must refuse ---
     img = f"{d}/x.img"
     make(img, s_parts + [("weird", 107 * MIB, MIB)], 1024, 109)
