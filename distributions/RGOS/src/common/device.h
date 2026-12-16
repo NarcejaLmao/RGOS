@@ -4,6 +4,7 @@
  *   -DRGOS_DEVICE_TSB    TrimUI Brick       (Allwinner A133, TG5040 board, 1024x768, NO analog sticks)
  *   -DRGOS_DEVICE_RG35XXH    Anbernic RG35XX H   (Allwinner H700)
  *   -DRGOS_DEVICE_RG34XXSP   Anbernic RG34XX-SP (Allwinner H700, 720x480 clamshell with lid switch)
+ *   -DRGOS_DEVICE_MINILOONG  MiniLoong Pocket 1 (Rockchip RK3566, KNULLI evdev kernel)
  *
  * DEV_HAS_STICKS is 0 on a device without analog sticks (the TrimUI Brick): the launcher then leaves the
  * stick decoder off, drops the stick steps from the button mapper and hides the stick entries in
@@ -33,7 +34,7 @@
 
 #include <termios.h>
 
-#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_RG34XXSP) || defined(RGOS_DEVICE_TSPS)
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_RG34XXSP) || defined(RGOS_DEVICE_TSPS) || defined(RGOS_DEVICE_MINILOONG)
 #define RGOS_EVDEV_PAD 1
 #endif
 
@@ -41,7 +42,23 @@
 #define DEV_HAS_STICKS 1
 #endif
 
-#if defined(RGOS_DEVICE_TSB)
+#if defined(RGOS_DEVICE_MINILOONG)
+
+/* MiniLoong Pocket 1: KNULLI RK3566 kernel exposes controls through evdev.
+ * Avoid guessing GPIOs, UARTs, panel rotation, or partition names; use kernel
+ * framebuffer geometry and permit runtime rgos.* overrides after device testing. */
+#define DEV_NAME          "MiniLoong Pocket 1"
+#define DEV_PADL          "rgosnopadl"
+#define DEV_PADR          "rgosnopadr"
+#define DEV_PAD_BAUD      B19200
+#define DEV_PAD_BAUD_ALT  0
+#define DEV_PWR_GPIOS     { }
+#define DEV_FB_PORTRAIT   0
+#define DEV_FB_ROT        0
+#define DEV_STICK_INV     0x0
+#define DEV_PAYLOAD_PART  "rgosfs"
+
+#elif defined(RGOS_DEVICE_TSB)
 
 /* Brick: same A133 / TG5040 mainboard as the Smart Pro (same pad MCUs on ttyS4/ttyS3, same power GPIOs), but a
  * landscape 1024x768 panel (no rotation) and no sticks: only the D-pad, A/B/X/Y, L1/R1, L2/R2, Select/Start/Menu. */

@@ -1,0 +1,60 @@
+name: Package RGOS - MiniLoong Pocket 1 (KNULLI RK3566)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'devices/miniloong-pocket-1/**'
+      - '.github/workflows/build-miniloong-pocket-1.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate supplied KNULLI boot assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=devices/miniloong-pocket-1
+          test -s "$d/linux"
+          test -s "$d/initrd.lz4"
+          test -s "$d/uboot.img"
+          test -s "$d/resource.img"
+          test -s "$d/rk3566-miniloong.dtb"
+          grep -q 'LINUX  /boot/linux' "$d/extlinux.conf"
+          grep -q 'FDTDIR /fdts' "$d/extlinux.conf"
+          file "$d/linux" "$d/initrd.lz4" "$d/uboot.img" "$d/resource.img" "$d/rk3566-miniloong.dtb"
+          mkdir -p out/miniloong-pocket-1/boot/fdts out/miniloong-pocket-1/fdts out/miniloong-pocket-1/boot-env out/miniloong-pocket-1/boot-env
+          install -m 0644 "$d/linux" out/miniloong-pocket-1/boot/linux
+          install -m 0644 "$d/initrd.lz4" out/miniloong-pocket-1/boot/initrd.lz4
+          install -m 0644 "$d/rk3566-miniloong.dtb" out/miniloong-pocket-1/fdts/rk3566-miniloong.dtb
+          install -m 0644 "$d/rk3566-miniloong.dtb" out/miniloong-pocket-1/boot/fdts/rk3566-miniloong.dtb
+          install -m 0644 "$d/extlinux.conf" out/miniloong-pocket-1/extlinux.conf
+          install -m 0644 "$d/knulli-boot.conf" out/miniloong-pocket-1/knulli-boot.conf
+          install -m 0644 "$d/knulli.board" out/miniloong-pocket-1/knulli.board
+          install -m 0644 "$d/hwrev.ini.example" out/miniloong-pocket-1/hwrev.ini.example
+          install -m 0644 "$d/cores.manifest" out/miniloong-pocket-1/cores.manifest
+          install -m 0644 "$d/uboot.img" out/miniloong-pocket-1/uboot.img
+          install -m 0644 "$d/resource.img" out/miniloong-pocket-1/resource.img
+          install -m 0644 "$d/hwrev.ini" out/miniloong-pocket-1/hwrev.ini
+          install -m 0644 "$d/boot-env/boot.env.txt" out/miniloong-pocket-1/boot-env/boot.env.txt
+          install -m 0644 "$d/partition-map.json" out/miniloong-pocket-1/partition-map.json
+          install -m 0644 "$d/PARTITIONING.md" out/miniloong-pocket-1/PARTITIONING.md
+          install -m 0755 tools/mk_miniloong_partition_map.sh out/miniloong-pocket-1/mk_partition_map.sh
+          install -m 0644 "$d/hwrev.ini" out/miniloong-pocket-1/hwrev.ini
+          install -m 0644 "$d/boot-env/boot.env.txt" out/miniloong-pocket-1/boot-env/boot.env.txt
+          install -m 0644 "$d/partition-map.json" out/miniloong-pocket-1/partition-map.json
+          install -m 0644 "$d/PARTITIONING.md" out/miniloong-pocket-1/PARTITIONING.md
+          install -m 0755 tools/mk_miniloong_partition_map.sh out/miniloong-pocket-1/mk_partition_map.sh
+          cp "$d/README.md" out/miniloong-pocket-1/README.md
+          (cd out/miniloong-pocket-1 && sha256sum $(find . -type f ! -name SHA256SUMS -printf '%P\n' | sort) > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RGOS-miniloong-pocket-1-KNULLI-RK3566-boot-assets
+          path: out/miniloong-pocket-1/
+          if-no-files-found: error
+          retention-days: 30
