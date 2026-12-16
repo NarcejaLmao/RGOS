@@ -3,23 +3,8 @@ name: Build RGOS - TrimUI Smart Pro
 on:
   workflow_dispatch:
     inputs:
-      boot_fs:
-        description: "Boot partition layout: raw = bare boot.img with Knulli's untouched env (default), fat = FAT32 + patched U-Boot env"
-        type: choice
-        default: raw
-        options:
-          - raw
-          - fat
-      boot_mmc:
-        description: U-Boot mmc device number of the SD card (only used with boot_fs=fat)
-        type: choice
-        default: "0"
-        options:
-          - "0"
-          - "1"
-          - "2"
       knulli_tag:
-        description: Knulli release tag to take boot files from
+        description: KNULLI release tag used only for the Smart Pro bootloader, kernel and hardware modules
         type: string
         default: "20260511"
       buildroot_version:
@@ -27,18 +12,18 @@ on:
         type: string
         default: "2025.02"
       knulli_codename:
-        description: Knulli release codename (part of the asset file name)
+        description: KNULLI release codename
         type: string
         default: scarab
       kmods:
-        description: Copy Knulli's XR829 Wi-Fi driver and firmware into the RGOS ramdisk (without it Wi-Fi says "No Wi-Fi driver loaded")
+        description: Include the XR829 Wi-Fi driver and firmware extracted from the KNULLI image
         type: choice
         default: "yes"
         options:
           - "yes"
           - "no"
       clean_build:
-        description: "Ignore the build cache and rebuild everything from scratch"
+        description: Ignore the build cache and rebuild everything from scratch
         type: boolean
         default: false
 
@@ -55,8 +40,6 @@ jobs:
     timeout-minutes: 360
     env:
       DEVICE: trimui-smart-pro
-      BOOT_FS: ${{ inputs.boot_fs || 'raw' }}
-      BOOT_MMC: ${{ inputs.boot_mmc || '0' }}
       KNULLI_TAG: ${{ inputs.knulli_tag || '20260511' }}
       KNULLI_CODENAME: ${{ inputs.knulli_codename || 'scarab' }}
       BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
@@ -127,7 +110,7 @@ jobs:
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: RGOS-trimui-smart-pro-${{ env.BOOT_FS }}-mmc${{ env.BOOT_MMC }}
+          name: RGOS-trimui-smart-pro-custom-layout
           path: out/
           if-no-files-found: error
           retention-days: 14

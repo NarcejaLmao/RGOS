@@ -719,6 +719,85 @@ def compact_gpt(head, lay, boot_len, rd_len, pay_len, env_len):
     return bytes(h), placed, total, backup
 
 
+def trimui_smart_pro_gpt(head, lay, boot_len, pay_len, env_len):
+    """Build RGOS's own minimal Smart Pro GPT: boot, env, boot-resource.
+
+    The Allwinner boot0/U-Boot bytes before partition 1 are retained verbatim. The
+    boot and env partition start LBAs/sizes are also retained because the vendor
+    U-Boot may use fixed offsets. KNULLI's remaining GPT entries are removed.
+    SHARE is intentionally left for the existing first-boot SHARE creator, which
+    adds it after boot-resource and formats it exFAT.
+    """
+    h = bytearray(head)
+    if h[512:520] != b"EFI PART":
+        die("TrimUI Smart Pro custom layout requires a GPT source image", 2)
+    elba, nent, esz = struct.unpack_from("<QII", h, 512 + 72)
+    if esz != 128 or not 0 < nent <= 128:
+        die("unexpected GPT entry array", 2)
+    entries = [bytearray(h[elba * SECTOR + i * esz:elba * SECTOR + (i + 1) * esz]) for i in range(nent)]
+    found = {}
+    for i, e in enumerate(entries):
+        if not any(e[:16]):
+            continue
+        name = e[56:128].decode("utf-16-le", "replace").split("\0")[0]
+        if name in ("boot", "env", "boot-resource"):
+            found[name] = i
+    for name in ("boot", "env", "boot-resource"):
+        if name not in found:
+            die(f"KNULLI source GPT is missing required '{name}' partition", 2)
+    boot_i, env_i, payload_i = (found[n] for n in ("boot", "env", "boot-resource"))
+    boot_e, env_e, payload_e = (entries[i] for i in (boot_i, env_i, payload_i))
+    boot_start, boot_end = struct.unpack_from("<QQ", boot_e, 32)
+    env_start, env_end = struct.unpack_from("<QQ", env_e, 32)
+    boot_size = (boot_end - boot_start + 1) * SECTOR
+    env_size = (env_end - env_start + 1) * SECTOR
+    if boot_len > boot_size:
+        die(f"boot.img ({boot_len} B) exceeds preserved Smart Pro boot partition ({boot_size} B)", 2)
+    if env_len > env_size:
+        die(f"U-Boot environment ({env_len} B) exceeds preserved env partition ({env_size} B)", 2)
+    # Keep fixed boot/env starts and sizes; place the only RGOS payload partition
+    # after both on a 1 MiB boundary. No stock KNULLI userdata/rootfs/etc.
+    if not (boot_end < env_start or env_end < boot_start):
+        die("preserved boot and env partitions overlap", 2)
+    payload_start = pad((max(boot_end, env_end) + 1) * SECTOR, MIB) // SECTOR
+    payload_size = pad(max(128 * MIB, pay_len + MIB), MIB) // SECTOR
+    struct.pack_into("<QQ", payload_e, 32, payload_start, payload_start + payload_size - 1)
+    # Clear every KNULLI-only entry other than the three retained partitions.
+    keep = {boot_i, env_i, payload_i}
+    for i, e in enumerate(entries):
+        if i not in keep:
+            entries[i] = bytearray(esz)
+    arr = b"".join(bytes(e) for e in entries)
+    ecrc = zlib.crc32(arr) & 0xFFFFFFFF
+    disk_guid = bytes(h[512 + 56:512 + 72])
+    last_part = payload_start + payload_size - 1
+    total_sectors = ((last_part + 1) * SECTOR + 33 * SECTOR + MIB - 1) // MIB * (MIB // SECTOR)
+    total_sectors += MIB // SECTOR
+    last_lba = total_sectors - 1
+    last_usable = last_lba - 33
+    def make_header(cur, alt, ent_lba):
+        g = bytearray(SECTOR)
+        g[:8] = b"EFI PART"
+        struct.pack_into("<IIIIQQQQ", g, 8, 0x00010000, 92, 0, 0, cur, alt, 34, last_usable)
+        g[56:72] = disk_guid
+        struct.pack_into("<QIII", g, 72, ent_lba, nent, esz, ecrc)
+        struct.pack_into("<I", g, 16, zlib.crc32(bytes(g[:92])) & 0xffffffff)
+        return bytes(g)
+    h[512:1024] = make_header(1, last_lba, 2)
+    # Keep a valid protective MBR whose size matches the newly generated image.
+    h[446 + 4] = 0xEE
+    struct.pack_into("<II", h, 446 + 8, 1, min(last_lba, 0xFFFFFFFF))
+    h[elba * SECTOR:elba * SECTOR + len(arr)] = arr
+    backup = arr + make_header(last_lba, 1, last_lba - 32)
+    placed = {
+        "boot": (boot_start * SECTOR, boot_size),
+        "env": (env_start * SECTOR, env_size),
+        "boot-resource": (payload_start * SECTOR, payload_size),
+    }
+    total = total_sectors * SECTOR
+    return bytes(h), placed, total, backup
+
+
 def cpio_unpack(blob):
     """(name, data) for the regular files of a newc cpio archive, or [] when it is not one."""
     out, i = [], 0
@@ -946,7 +1025,15 @@ def cmd_assemble(a):
 
     backup = None
     total = 0
-    if a.compact:
+    if a.tsp_layout:
+        if a.boot_fs != "raw":
+            die("the TrimUI Smart Pro custom layout currently requires BOOT_FS=raw", 2)
+        if rd_img is not None:
+            die("the TrimUI Smart Pro custom layout embeds the ramdisk in boot.img; separate ramdisk partitions are disabled", 2)
+        head, pl, total, backup = trimui_smart_pro_gpt(
+            head, lay, len(boot), len(payload) if payload else 0, len(env) if env else 0)
+        print("RGOS Smart Pro layout: boot + env + boot-resource; SHARE is created on first boot")
+    elif a.compact:
         head, pl, total, backup = compact_gpt(head, lay, len(boot), len(rd_img) if rd_img else 0,
                                               len(payload) if payload else 0, len(env) if env else 0)
         for nm, key_o, key_s in (("boot", "p1_offset", "p1_size"), ("env", "p2_offset", None),
@@ -1120,6 +1207,7 @@ def main():
     m.add_argument("--payload-part", choices=("boot-resource", "userdata"), default="boot-resource")
     m.add_argument("--ramdisk", default=None)
     m.add_argument("--compact", type=int, default=0)
+    m.add_argument("--tsp-layout", type=int, default=0)
     m.set_defaults(fn=cmd_assemble)
     k = sub.add_parser("kmods")
     k.add_argument("--knulli-dir", required=True)
