@@ -124,7 +124,16 @@ BOOT_FS="${BOOT_FS:-raw}"
 BOOT_MMC="${BOOT_MMC:-0}"
 ROOTFS_FS="${ROOTFS_FS:-squashfs}"
 ROOTFS_COMP="${ROOTFS_COMP:-gzip}"
-ROOTFS_MAX="${ROOTFS_MAX:-$((128 * 1024 * 1024))}"
+# The Smart Pro S stores the payload in userdata. Its compact GPT layout grows
+# that partition to the payload size, so it is not limited by the 128 MiB
+# boot-resource partition used by the other devices.
+if [[ -z "${ROOTFS_MAX:-}" ]]; then
+    if [[ "$DEVICE" == trimui-smart-pro-s ]]; then
+        ROOTFS_MAX=$((512 * 1024 * 1024))
+    else
+        ROOTFS_MAX=$((128 * 1024 * 1024))
+    fi
+fi
 BUILDROOT_VERSION="${BUILDROOT_VERSION:-2025.02}"
 BUILDROOT_URL="${BUILDROOT_URL:-https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar.xz}"
 BUILDROOT_SHA256="${BUILDROOT_SHA256:-}"

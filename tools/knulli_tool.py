@@ -20,7 +20,7 @@ SECTOR = 512
 MIB = 1 << 20
 PAYLOAD_MAGIC = b"RGOSPAY1"
 PAYLOAD_HDR = 4096                  # header page in front of the payload cpio
-PAYLOAD_MAX = 128 * MIB             # the RG OS partition image: boot-resource as sized by first-boot setup (128 MiB)
+PAYLOAD_MAX = 512 * MIB             # hard safety ceiling; build.sh enforces the per-device partition limit
 HDR_FMT = "<8s9II16s512s32s1024s"   # Android boot header v0 (+dt_size at offset 40)
 HDR_SIZE = struct.calcsize(HDR_FMT)  # 1632
 
