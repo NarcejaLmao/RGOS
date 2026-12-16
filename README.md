@@ -21,7 +21,3 @@ By joining our [Discord Server](https://discord.gg/PmQeRvpGa), you can help grow
 - Thanks to the Buildroot, RetroArch and libretro projects and the authors of the emulator cores RG OS ships.
 - The launcher uses the Inter typeface, licensed under the SIL Open Font License.
 - Thanks to our testers for testing out RG OS, reporting bugs and giving feedback. 
-
-## MiniLoong Pocket 1 (RK3566)
-
-The MiniLoong target includes an experimental GPT proposal and U-Boot text environment based on the supplied KNULLI assets. See `devices/miniloong-pocket-1/PARTITIONING.md` and the device documentation. The proposed offsets are not vendor-verified; validate the BootROM/idbloader path and resource partition on a removable SD card before release.

@@ -198,7 +198,10 @@ check_deps() {
              "$([[ "$ROOTFS_FS" == squashfs ]] && echo mksquashfs || echo mkfs.ext4)"; do
         command -v "$c" >/dev/null 2>&1 || missing+=("$c")
     done
-    ((${#missing[@]} == 0)) || die "missing tools: ${missing[*]} (Debian/Ubuntu: apt install squashfs-tools e2fsprogs)"
+    if [[ "$DEVICE" == miniloong-pocket-1 ]]; then
+        for c in sfdisk losetup mkfs.vfat mkfs.exfat sudo; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
+    fi
+    ((${#missing[@]} == 0)) || die "missing tools: ${missing[*]} (Debian/Ubuntu: apt install squashfs-tools e2fsprogs dosfstools exfatprogs fdisk util-linux)"
 }
 
 # ---------------------------------------------------------------------------
@@ -418,7 +421,11 @@ stage_system() {
         local d
         for d in $KMODS_DIR; do kargs+=(--extra-dir "$d"); done    # space separated list allowed
     fi
-    python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$ROOTFS" "${kargs[@]}"
+    if [[ "$DEVICE" == miniloong-pocket-1 ]]; then
+        echo "MiniLoong: no standalone KNULLI rootfs/kernel-module bundle was supplied; using kernel built-ins only." >&2
+    else
+        python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$ROOTFS" "${kargs[@]}"
+    fi
     if [[ ( "$RGOS_DEVICE" == tsp || "$RGOS_DEVICE" == tsb ) && ! -f "$ROOTFS/lib/modules/xradio_wlan_tsp.ko" ]]; then
         echo "warning: no xradio_wlan_tsp.ko in the image: Wi-Fi will say 'No Wi-Fi driver loaded' on this build." >&2
         echo "         Knulli keeps the Smart Pro's XR829 Wi-Fi driver in its root file system, not in its ramdisk. Get it with" >&2
@@ -556,6 +563,12 @@ fetch_knulli() {
 }
 
 assemble_image() {
+    if [[ "$DEVICE" == miniloong-pocket-1 ]]; then
+        log "Assembling experimental RK3566 GPT SD image from supplied KNULLI boot assets"
+        mkdir -p "$OUT"
+        bash "$TOOLS/assemble_miniloong_image.sh" "$PAYLOAD_FILE" "$OUT"
+        return
+    fi
     log "Repacking boot.img and assembling SD card image"
     mkdir -p "$OUT"
     python3 -I "$TOOLS/knulli_tool.py" repack \
@@ -610,6 +623,12 @@ note: the TrimUI Brick is built from the Smart Pro's A133 boot chain (knulli-a13
       hidden, button mapper without stick steps). This is an initial integration and must be validated on the
       device; see distributions/RGOS/docs/devices/TRIMUI_BRICK.md.
 EOT
+    elif [[ "$RGOS_DEVICE" == miniloong ]]; then
+        cat >&2 <<'EOT'
+note: MiniLoong Pocket 1 uses the supplied RK3566 KNULLI kernel, DTB, U-Boot FIT and resource image.
+      The generated SD layout is experimental: this bundle does not include idbloader.img or a verified
+      factory GPT. A successful build is not proof of bootability; validate on recoverable SD hardware.
+EOT
     elif [[ "$RGOS_DEVICE" == tsps ]]; then
         cat >&2 <<'EOT'
 note: the Smart Pro S is built as a separate A523/Cortex-A55 target. The launcher prefers kernel evdev input,
@@ -626,7 +645,7 @@ main() {
     fetch_sources
     # Validate and stage the vendor boot image before the expensive Buildroot compile.
     # A missing release asset should fail early instead of wasting the full build.
-    fetch_knulli
+    if [[ "$DEVICE" != miniloong-pocket-1 ]]; then fetch_knulli; fi
     write_buildroot_external
     build_buildroot
     stage_rootfs

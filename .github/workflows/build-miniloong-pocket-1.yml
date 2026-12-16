@@ -2,75 +2,93 @@ name: Build RGOS - MiniLoong Pocket 1
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'devices/miniloong-pocket-1/**'
-      - '.github/workflows/build-miniloong-pocket-1.yml'
+    inputs:
+      buildroot_version:
+        description: Buildroot release used to build the RGOS userspace
+        type: string
+        default: "2025.02"
+      clean_build:
+        description: Ignore cached Buildroot output and rebuild from scratch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  validate-and-package:
+  build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      DEVICE: miniloong-pocket-1
+      BUILDROOT_VERSION: ${{ inputs.buildroot_version || '2025.02' }}
+      ROOTFS_FS: squashfs
+      ROOTFS_COMP: gzip
+      ROOTFS_MAX: 1073741824
+      PREINSTALL_CORES: "0"
+      FULL_REBUILD: ${{ inputs.clean_build && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Validate supplied KNULLI boot assets
-        shell: bash
+
+      - name: Install build and image dependencies
         run: |
-          set -Eeuo pipefail
-          d=devices/miniloong-pocket-1
-          out=out/miniloong-pocket-1
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential patch perl rsync wget cpio unzip bc file xz-utils \
+            python3 git curl squashfs-tools e2fsprogs dosfstools exfatprogs \
+            fdisk util-linux gzip xxd
 
-          required=(
-            linux initrd.lz4 uboot.img resource.img
-            rk3566-miniloong.dtb rk3566-miniloong-fdts.dtb
-            extlinux.conf knulli-boot.conf knulli.board
-            hwrev.ini hwrev.ini.example cores.manifest
-            boot-env/boot.env.txt partition-map.json PARTITIONING.md README.md
-          )
-          for asset in "${required[@]}"; do
-            if [[ ! -s "$d/$asset" ]]; then
-              echo "::error file=$d/$asset::Required MiniLoong asset is missing or empty"
-              exit 1
-            fi
-          done
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: work/dl
+          key: miniloong-buildroot-dl-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('config/buildroot/*', 'packages/rgos/**', 'projects/RGOS/buildroot/**') }}
+          restore-keys: |
+            miniloong-buildroot-dl-${{ env.BUILDROOT_VERSION }}-
 
-          grep -Eq '^[[:space:]]*LINUX[[:space:]]+/boot/linux[[:space:]]*$' "$d/extlinux.conf" || {
-            echo "::error file=$d/extlinux.conf::Expected LINUX /boot/linux entry was not found"; exit 1;
-          }
-          grep -Eq '^[[:space:]]*FDT[[:space:]]+/fdts/rk3566-miniloong\.dtb[[:space:]]*$' "$d/extlinux.conf" || {
-            echo "::error file=$d/extlinux.conf::Expected FDT /fdts/rk3566-miniloong.dtb entry was not found"; exit 1;
-          }
+      - name: Restore incremental build cache
+        if: ${{ env.FULL_REBUILD != '1' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/br-out
+            work/retroarch-src
+            work/rgos-frontend
+          key: miniloong-build-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            miniloong-build-${{ env.BUILDROOT_VERSION }}-
 
-          python3 -m json.tool "$d/partition-map.json" >/dev/null
-          command -v file >/dev/null
-          file "$d/linux" "$d/initrd.lz4" "$d/uboot.img" "$d/resource.img" \
-            "$d/rk3566-miniloong.dtb" "$d/rk3566-miniloong-fdts.dtb"
+      - name: Build RGOS and assemble flashable SD image
+        run: bash ./scripts/build.sh
 
-          mkdir -p "$out/boot" "$out/extlinux" "$out/fdts" "$out/boot-env"
-          install -m 0644 "$d/linux" "$out/boot/linux"
-          install -m 0644 "$d/initrd.lz4" "$out/boot/initrd.lz4"
-          install -m 0644 "$d/rk3566-miniloong.dtb" "$out/fdts/rk3566-miniloong.dtb"
-          install -m 0644 "$d/rk3566-miniloong-fdts.dtb" "$out/fdts/rk3566-miniloong-fdts.dtb"
-          install -m 0644 "$d/extlinux.conf" "$out/extlinux/extlinux.conf"
-          install -m 0644 "$d/knulli-boot.conf" "$out/knulli-boot.conf"
-          install -m 0644 "$d/knulli.board" "$out/knulli.board"
-          install -m 0644 "$d/hwrev.ini" "$out/hwrev.ini"
-          install -m 0644 "$d/hwrev.ini.example" "$out/hwrev.ini.example"
-          install -m 0644 "$d/cores.manifest" "$out/cores.manifest"
-          install -m 0644 "$d/uboot.img" "$out/uboot.img"
-          install -m 0644 "$d/resource.img" "$out/resource.img"
-          install -m 0644 "$d/boot-env/boot.env.txt" "$out/boot-env/boot.env.txt"
-          install -m 0644 "$d/partition-map.json" "$out/partition-map.json"
-          install -m 0644 "$d/PARTITIONING.md" "$out/PARTITIONING.md"
-          install -m 0755 tools/mk_miniloong_partition_map.sh "$out/mk_partition_map.sh"
-          cp "$d/README.md" "$out/README.md"
+      - name: Save incremental build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/br-out
+            work/retroarch-src
+            work/rgos-frontend
+          key: miniloong-build-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-          (cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Verify image artifact
+        run: |
+          set -euo pipefail
+          test -s out/RGOS-miniloong-pocket-1.img.gz
+          gzip -t out/RGOS-miniloong-pocket-1.img.gz
+          (cd out && sha256sum -c SHA256SUMS)
+
       - uses: actions/upload-artifact@v4
         with:
-          name: RGOS-miniloong-pocket-1-KNULLI-RK3566-boot-assets
-          path: out/miniloong-pocket-1/
+          name: RGOS-miniloong-pocket-1
+          path: |
+            out/RGOS-miniloong-pocket-1.img.gz
+            out/SHA256SUMS
+            out/miniloong.sfdisk
           if-no-files-found: error
           retention-days: 30

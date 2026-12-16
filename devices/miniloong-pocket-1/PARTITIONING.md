@@ -37,3 +37,7 @@ The image builder must grow SHARE to the card's final usable sector and keep the
 4. Boot with serial console and validate LCD, audio, controls, Wi-Fi, Bluetooth, suspend and shutdown.
 
 Do not flash this experimental layout to internal eMMC. Test on a removable SD card with a recoverable backup.
+
+## RGOS build output behavior
+
+The RGOS builder creates its own small gzip-compressed `newc` initramfs containing the RGOS stage-1 loader, because the stock KNULLI initramfs starts the KNULLI userspace rather than mounting the RGOS partition. The original supplied `initrd.lz4` is retained on BOOT as `/boot/knulli-initrd.lz4` for diagnostics/recovery. The supplied kernel, both MiniLoong DTBs, U-Boot FIT, resource image, board metadata, core manifest and boot configuration are retained in the image.
