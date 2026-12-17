@@ -206,13 +206,13 @@ int main(void)
             snprintf(f, sizeof f, "%s/rgos.cfg", cd); unlink(f);
 #if !defined(RGOS_EVDEV_PAD)
             check(led_color == 0 && !strcmp(LEDS[0].name, "White") && !strcmp(LEDS[0].hex, "FFFFFF"), "led: default is solid white");
-            led_change(1);
+            led_change(0, 1);
             check(led_color == 1 && !strcmp(status_msg, "Saved"), "led: next colour applies and saves");
             led_color = 0; tz_load();
             check(led_color == 1 && led_dirty, "led: choice restored from the config file and queued for the main loop");
-            led_change(-1); led_change(-1);
+            led_change(0, -1); led_change(0, -1);
             check(led_color == NLEDS - 1 && !strcmp(LEDS[led_color].name, "Off"), "led: previous wraps round to the last colour");
-            led_change(1);
+            led_change(0, 1);
             check(led_color == 0, "led: next wraps round to the first colour");
             fp = fopen(f, "r"); char lcfg[200] = ""; if (fp) { size_t r = fread(lcfg, 1, sizeof lcfg - 1, fp); lcfg[r] = 0; fclose(fp); }
             check(!strstr(lcfg, "ledcolor="), "led: default is not written to the config file");
@@ -234,13 +234,28 @@ int main(void)
                 snprintf(lf, sizeof lf, "%s/effect_lr", ld); lb[0] = 0;
                 t = fopen(lf, "r"); if (t) { if (!fgets(lb, sizeof lb, t)) lb[0] = 0; fclose(t); }
                 check(lb[0] == '4', "led: static effect selected");
+                const char *const lr[] = {"rgb_hex", "cycles", "duration", ""};
+                for (int i = 0; i < 8; i++) { snprintf(lf, sizeof lf, "%s/effect%s%s_%c", ld, i % 4 < 3 ? "_" : "", lr[i % 4], i < 4 ? 'l' : 'r'); FILE *t = fopen(lf, "w"); if (t) fclose(t); }
+                led_split = 1; led_color = 1; led_color_r = 6; led_dirty = 1;
+                check(led_apply() == 0, "led split: apply succeeds");
+                {
+                    char pl[320], pr[320], l[8] = "", r[8] = "";
+                    snprintf(pl, sizeof pl, "%s/effect_rgb_hex_l", ld); snprintf(pr, sizeof pr, "%s/effect_rgb_hex_r", ld);
+                    FILE *a = fopen(pl, "r"), *b = fopen(pr, "r");
+                    if (a) { if (!fgets(l, sizeof l, a)) l[0] = 0; fclose(a); }
+                    if (b) { if (!fgets(r, sizeof r, b)) r[0] = 0; fclose(b); }
+                    check(!strncmp(l, "FF0000", 6) && !strncmp(r, "0000FF", 6), "led split: each ring gets its own colour");
+                }
+                led_change(1, 1); led_split = 0; led_color_r = 0; tz_load();
+                check(led_split == 1 && led_color_r == 7, "led split: setting and right colour are restored");
+                led_split = 0; led_color_r = 0;
                 led_dir = "/nonexistent/led_anim"; led_dirty = 1;
                 check(led_apply() < 0 && !led_dirty, "led: no controller -> reports failure, does not retry forever");
                 led_dir = old;
             }
 #else
             { struct row rw; memset(&rw, 0, sizeof rw); cust_row(2, &rw); check(!strcmp(rw.value, "Not available"), "led: row says Not available on evdev devices"); }
-            led_change(1);
+            led_change(0, 1);
             check(led_color == 0, "led: no change on evdev devices");
 #endif
             led_color = 0; led_dirty = 0; unlink(f);
