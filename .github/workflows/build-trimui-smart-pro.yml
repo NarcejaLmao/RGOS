@@ -110,7 +110,7 @@ jobs:
       - name: Upload image
         uses: actions/upload-artifact@v4
         with:
-          name: RGOS-trimui-smart-pro-custom-layout
+          name: RGOS-trimui-smart-pro
           path: out/
           if-no-files-found: error
           retention-days: 14
