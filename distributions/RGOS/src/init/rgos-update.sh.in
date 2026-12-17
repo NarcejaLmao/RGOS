@@ -127,8 +127,15 @@ while [ "$n" -lt "$chunks" ]; do
 done
 sync
 rm -rf "$tmp"
-mkdir -p /mnt/share/update/applied
-mv "$archive" "/mnt/share/update/applied/$(basename "$archive")"
+# The update is in: delete the archive (it is not kept anywhere), or it would be applied again on every boot.
+rm -f "$archive" || :                      # set -e: a failed delete must reach the fallback below
+if [ -e "$archive" ]; then
+    # could not delete it: park it so the next boot does not flash the same update over and over
+    echo "Could not delete $(basename "$archive"); moving it to SHARE/update/applied"
+    mkdir -p /mnt/share/update/applied && mv "$archive" "/mnt/share/update/applied/$(basename "$archive")" || :
+else
+    echo "Deleted $(basename "$archive")"
+fi
 sync
 umount /mnt/share
 echo "Update applied successfully; rebooting"
