@@ -19,6 +19,7 @@ checks = {
     "SHARE/update is also created by the boot logger on first boot": 'mkdir_ok("/mnt/rgos-share/update"' in (root / "distributions/RGOS/src/init/bootlog.c").read_text(),
     "creates SHARE/update after mounting SHARE": 'mkdir -p /mnt/share/update' in updater and updater.index('mkdir -p /mnt/share/update') > updater.index('mount "$share_part" /mnt/share'),
     "searches for tar archives in the created folder": "find /mnt/share/update -maxdepth 1 -type f -name '*.tar'" in updater,
+    "ignores macOS ._ metadata files": "! -name '._*'" in updater,
     "reports and exits cleanly if folder creation fails": 'Could not create SHARE/update' in updater,
     "moves successfully applied archives into update/applied": 'mkdir -p /mnt/share/update/applied' in updater and 'mv "$archive"' in updater,
     "unpacks on SHARE, not in RAM (/tmp)": "tmp=/mnt/share/update/.work" in updater and "tmp=/tmp/rgos-update" not in updater,
