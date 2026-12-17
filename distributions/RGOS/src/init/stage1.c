@@ -32,6 +32,7 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "device.h"
@@ -76,6 +77,56 @@ static void nap(int ms)
     usleep((useconds_t)ms * 1000);
 }
 
+
+/* Boot-critical kernel modules. On the Allwinner A523 vendor kernel the SD host controller, file system and display
+ * drivers can be modules that Knulli's own ramdisk loads before it mounts anything. They used to be loaded only by
+ * the real init, which lives on the very partition this stage has to find first: with modular drivers the SD card
+ * never appeared and the handheld sat on a black screen. build.sh now copies Knulli's ramdisk modules into /kmods
+ * (not /lib: link_tree() maps /lib onto the RG OS image). Load them all, retrying until a pass makes no progress. */
+#define KMOD_DIR "/kmods"
+#define KMOD_MAX 1024
+static void kmods_load(void)
+{
+    static char names[KMOD_MAX][64];
+    static int done[KMOD_MAX];
+    int n = 0;
+    char line[128];
+    FILE *lf = fopen(KMOD_DIR "/modules.load", "r");
+    while (lf && n < KMOD_MAX && fgets(line, sizeof line, lf)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] && strlen(line) < sizeof names[0]) strcpy(names[n++], line);
+    }
+    if (lf) fclose(lf);
+    DIR *d = opendir(KMOD_DIR);
+    struct dirent *e;
+    while (d && (e = readdir(d)) && n < KMOD_MAX) {
+        size_t l = strlen(e->d_name);
+        if (l < 4 || l >= sizeof names[0] || strcmp(e->d_name + l - 3, ".ko")) continue;
+        int have = 0;
+        for (int i = 0; i < n; i++) have |= !strcmp(names[i], e->d_name);
+        if (!have) strcpy(names[n++], e->d_name);
+    }
+    if (d) closedir(d);
+    if (!n) { say("RGOS stage1: no modules in " KMOD_DIR " (drivers must be built in)"); return; }
+    int left = n;
+    for (int pass = 0; pass < 12 && left; pass++) {
+        int progress = 0;
+        for (int i = 0; i < n; i++) {
+            if (done[i]) continue;
+            char path[160];
+            snprintf(path, sizeof path, KMOD_DIR "/%s", names[i]);
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            if (fd < 0) { done[i] = 1; left--; continue; }
+            long r = syscall(SYS_finit_module, fd, "", 0);
+            int err = errno;
+            close(fd);
+            if (r == 0 || err == EEXIST) { done[i] = 1; left--; progress = 1; }
+            wdt_feed();
+        }
+        if (!progress) break;
+    }
+    say("RGOS stage1: %d of %d boot modules loaded", n - left, n);
+}
 
 /* Progress colour on the panel. There is no text renderer and no log yet at this point, so a failure used to look
  * like a plain black screen. Fill the whole framebuffer with one colour per stage:
@@ -239,6 +290,8 @@ int main(void)
     paint(0, 0, 255);
     wdt_feed();
     mkdir(ROOT_MNT, 0755);
+    kmods_load();                                              /* SD/fs/display drivers that are modules */
+    paint(0, 0, 255);                                          /* /dev/fb0 may only exist now */
 
     const char *want = root_part_name();
     char dev[64] = "";
