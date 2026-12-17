@@ -115,5 +115,8 @@ Notes:
   16 MiB). Cards that were set up by an older RG OS have 64 MiB there: re-flash them with the full
   image. The in-place updater refuses an update image that does not fit the partition.
 * The updater copies itself and BusyBox to RAM before it overwrites the partition it is running from.
+* The archive is unpacked into `SHARE/update/.work`, not into RAM. An archive that is damaged, has a bad checksum,
+  targets another device or does not fit the partitions is moved to `SHARE/update/failed` (the reason is in
+  `logs/updater.log`) so it is not retried on every boot.
 * If stage 1 cannot find or mount the partition it prints the reason on the console/UART, feeds the
   watchdog for two minutes and then reboots.
