@@ -95,3 +95,18 @@ got art"). A run keeps going if you leave the Scraper screen, and is stopped whe
   full title, so those usually need art supplied by hand.
 - 3D box art has a transparent background; it is blended onto the panel as described above.
 
+**If a run fails**
+
+The top line names the reason, and every step is also logged as `scraper: ...` in `SHARE/logs/rgos.log`
+(the exact curl / unzip message is on the same line).
+
+| Message | Meaning |
+|---|---|
+| *Database download failed: TLS error (is the date right?)* | Every download is HTTPS, and a certificate is only valid on the right date. The handheld has no network time, only its battery-backed clock. The Scraper reads the time from a plain-HTTP reply and sets the system clock when it is more than 5 minutes off, then tries once more. If it still fails, check that the clock at the top of the screen shows the right time. |
+| *... DNS lookup failed* / *cannot connect* / *timed out* | Wi-Fi is joined but the internet is not reachable, or too weak. Run Settings > Connectivity > Test connection. |
+| *... server refused it* | LaunchBox answered with an error (403 / 404). The exact status is in `rgos.log`. |
+| *Art download failed: ...* | The first 8 images in a row failed (25 once some worked): the run stops instead of trying thousands more. |
+| *No titles matched the database* | No ROM name matched a LaunchBox title for that system. See the note on names above. |
+| *Matched N games, but none has art* | The titles exist but LaunchBox has none of the image types listed above for them. |
+| *Database damaged: start again* | `Metadata.zip` was incomplete (Wi-Fi dropped, card full). It was deleted; start again. |
+
