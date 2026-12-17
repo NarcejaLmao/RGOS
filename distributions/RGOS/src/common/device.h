@@ -33,7 +33,7 @@
 
 #include <termios.h>
 
-#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_RG34XXSP) || defined(RGOS_DEVICE_TSPS) || defined(RGOS_DEVICE_MINILOONG)
+#if defined(RGOS_DEVICE_RG35XXH) || defined(RGOS_DEVICE_RG34XXSP) || defined(RGOS_DEVICE_TSPS)
 #define RGOS_EVDEV_PAD 1
 #endif
 
