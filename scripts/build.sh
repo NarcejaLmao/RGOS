@@ -17,7 +17,7 @@
 #     rgos-launcher frontend (draws the launcher on /dev/fb0, reads the serial pad, starts games),
 #     packed as a gzip cpio and used as the boot.img ramdisk
 #   * a rewritten kernel command line (panic=0, rdinit=/init)
-#   * first-boot setup in /init (share.c): on the Smart Pro's RGOS-owned GPT it creates an
+#   * first-boot setup in /init (share.c): on Knulli's stock GPT (or the optional TSP_LAYOUT=1 RGOS GPT) it creates an
 #     empty exFAT partition "SHARE" after boot-resource (legacy Knulli cards are also supported)
 #   * a FAT32 boot partition (partition 1) holding the repacked boot.img as BOOT.IMG, and
 #     Knulli's U-Boot environment patched so boot_normal loads it with fatload instead of
@@ -93,6 +93,10 @@
 #                                   between runs (CI caches them) and only what changed is rebuilt; the cached
 #                                   output is discarded automatically when the Buildroot version, defconfig,
 #                                   device profile or checkout path differ from the run that produced it.
+#          COMPACT_LAYOUT=0         1 = re-lay Knulli's partitions back to back (experimental; was the Smart Pro S default). Default 0:
+#                                   keep Knulli's stock partition table, like every other device
+#          TSP_LAYOUT=0             1 = rewrite the TrimUI Smart Pro GPT to boot/env/boot-resource only (experimental). Default 0:
+#                                   keep Knulli's stock partition table, like every other device (it boots)
 #          WORK=./work OUT=./out
 #
 set -euo pipefail
@@ -124,9 +128,8 @@ BOOT_FS="${BOOT_FS:-raw}"
 BOOT_MMC="${BOOT_MMC:-0}"
 ROOTFS_FS="${ROOTFS_FS:-squashfs}"
 ROOTFS_COMP="${ROOTFS_COMP:-gzip}"
-# The Smart Pro S stores the payload in userdata. Its compact GPT layout grows
-# that partition to the payload size, so it is not limited by the 128 MiB
-# boot-resource partition used by the other devices.
+# The Smart Pro S stores the payload in userdata, which is 512 MiB in Knulli's stock table (assemble refuses a
+# payload that does not fit it), so it is not limited by the 128 MiB boot-resource partition of the other devices.
 if [[ -z "${ROOTFS_MAX:-}" ]]; then
     if [[ "$DEVICE" == trimui-smart-pro-s ]]; then
         ROOTFS_MAX=$((512 * 1024 * 1024))
@@ -581,8 +584,8 @@ assemble_image() {
         --knulli-dir "$KNULLI_DIR" --boot "$OUT/boot.img" --output "$img" \
         --boot-fs "$BOOT_FS" --mmc-dev "$BOOT_MMC" --payload "$PAYLOAD_FILE" \
         --payload-part "$PAYLOAD_PART" --ramdisk "$RD_FILE" \
-        --compact "$([[ $RGOS_DEVICE == tsps ]] && echo 1 || echo 0)" \
-        --tsp-layout "$([[ $DEVICE == trimui-smart-pro ]] && echo 1 || echo 0)"
+        --compact "${COMPACT_LAYOUT:-0}" \
+        --tsp-layout "${TSP_LAYOUT:-0}"
     gzip -f -6 "$img"
     # A device-specific in-place update archive. Place it in SHARE/update/ and reboot.
     local update_dir="$OUT/update-package"
