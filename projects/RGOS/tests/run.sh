@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 python3 projects/RGOS/tests/test_ramdisk_symlinks.py
 python3 projects/RGOS/tests/test_boot_logs.py
+python3 projects/RGOS/tests/test_gpu.py
 python3 projects/RGOS/tests/test_updater.py
 bash scripts/fetch-frontend.sh work/rgos-frontend   # launcher tests run against the rgos-frontend repo
 echo "== RG OS squashfs/ext4 partition + stage-1 loader =="

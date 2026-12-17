@@ -80,6 +80,7 @@
 #          CMDLINE="..."            kernel command line (merged with Knulli's unless CMDLINE_MERGE=0).
 #                                   Device guesses can be fixed here without code changes, e.g. append
 #                                   rgos.padl=ttyAS5 rgos.padr=ttyAS7 rgos.baud=9600 rgos.pwr=335 rgos.rot=270 rgos.fb=native
+#          GPU_DIR=...              GPU libraries + modules from tools/grab_gpu.sh (Smart Pro / Brick): hardware-rendered cores (Flycast)
 #          KMODS_DIR=...            directory with kernel modules (*.ko, *.ko.gz, *.ko.xz, modules.dep) to put into the
 #                                   ramdisk in addition to what Knulli's ramdisks contain; get one with tools/grab_kmods.sh.
 #                                   Needed on the Smart Pro S when its display driver is a module in Knulli's root fs, and
@@ -424,10 +425,28 @@ stage_system() {
         local d
         for d in $KMODS_DIR; do kargs+=(--extra-dir "$d"); done    # space separated list allowed
     fi
+    # GPU stack (tools/grab_gpu.sh): its kernel modules ride along with Knulli's, /init loads them in dependency order
+    local gpu_on=0
+    if [[ -n "${GPU_DIR:-}" ]]; then
+        if [[ "$RGOS_DEVICE" == tsp || "$RGOS_DEVICE" == tsb ]]; then
+            [[ -f "$GPU_DIR/lib/libEGL.so.1" || -e "$GPU_DIR/lib/libEGL.so" ]] || die "GPU_DIR=$GPU_DIR has no lib/libEGL.so (run tools/grab_gpu.sh)"
+            gpu_on=1; kargs+=(--extra-dir "$GPU_DIR/modules")
+        else
+            echo "warning: GPU_DIR is only used on the Smart Pro / Brick (PowerVR); ignored for $DEVICE" >&2
+        fi
+    fi
     if [[ "$DEVICE" == miniloong-pocket-1 ]]; then
         echo "MiniLoong: no standalone KNULLI rootfs/kernel-module bundle was supplied; using kernel built-ins only." >&2
     else
         python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$ROOTFS" "${kargs[@]}"
+    fi
+    if ((gpu_on)); then
+        mkdir -p "$ROOTFS/lib" "$ROOTFS/etc"
+        cp -a "$GPU_DIR/lib/." "$ROOTFS/lib/"
+        [[ -f "$GPU_DIR/etc/powervr.ini" ]] && cp "$GPU_DIR/etc/powervr.ini" "$ROOTFS/etc/powervr.ini"
+        echo "GPU stack staged: $(ls "$GPU_DIR/lib" | wc -l) libraries, $(ls "$GPU_DIR/modules"/*.ko* 2>/dev/null | wc -l) modules ($(du -sk "$GPU_DIR" | cut -f1) KiB)"
+    else
+        echo "note: no GPU stack in this image (GPU_DIR unset): Flycast and other GLES cores will not start. See docs/building/BUILDING.md" >&2
     fi
     if [[ ( "$RGOS_DEVICE" == tsp || "$RGOS_DEVICE" == tsb ) && ! -f "$ROOTFS/lib/modules/xradio_wlan_tsp.ko" ]]; then
         echo "warning: no xradio_wlan_tsp.ko in the image: Wi-Fi will say 'No Wi-Fi driver loaded' on this build." >&2
@@ -495,6 +514,14 @@ stage_cores() {
     installed="$(find "$out" -maxdepth 1 -type f -name '*.zip' | wc -l)"
     [[ "$installed" -eq "${#cores[@]}" ]] || die "core staging incomplete: staged $installed of ${#cores[@]} required packages"
     echo "preinstalled cores: $installed/${#cores[@]} packages, $used B"
+    # Flycast: the buildbot core is a desktop-GL/Vulkan build that cannot use the GPU stack; swap in Knulli's GLES build when grab_gpu.sh found it
+    if [[ -n "${GPU_DIR:-}" && -f "$GPU_DIR/cores/flycast_libretro.so" && -f "$out/flycast_libretro.so.zip" ]]; then
+        python3 - "$GPU_DIR/cores/flycast_libretro.so" "$out/flycast_libretro.so.zip" <<'PYZIP'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z: z.write(sys.argv[1], "flycast_libretro.so")
+PYZIP
+        echo "flycast_libretro.so: using Knulli's GLES build from GPU_DIR"
+    fi
 }
 
 build_ramdisk() {
