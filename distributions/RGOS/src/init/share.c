@@ -30,8 +30,13 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/fs.h>
+#include <linux/blkpg.h>
 
 #include "upcase.h"
+
+#ifndef RGOS_SHARE_DEV
+#define RGOS_SHARE_DEV "/tmp/share-dev"       /* rgos.h has the real definition; the host test builds without it */
+#endif
 
 #define SEC 512u
 #define MIB (1ULL << 20)
@@ -255,7 +260,56 @@ static const uint8_t EBD_GUID[16] = {      /* EBD0A0A2-B9E5-4433-87C0-68B6B72699
 
 #define SKIP(...) do { LOG(__VA_ARGS__); free(ent); return 1; } while (0)
 
-static int share_do(int fd, int test)
+/* Tell the running kernel about a partition table change without BLKRRPART. BLKRRPART is refused with EBUSY as
+ * soon as any partition of the card is in use, and on a first boot the RG OS payload partition always is (it is
+ * mounted as the root file system), so the kernel never saw SHARE until the next reboot. BLKPG changes just the
+ * partitions named here and does not care about the others being mounted. Offsets are in sectors. */
+static int kpart(int fd, int op, int pno, uint64_t first, uint64_t nsec)
+{
+    struct blkpg_partition bp;
+    struct blkpg_ioctl_arg arg;
+    memset(&bp, 0, sizeof bp);
+    memset(&arg, 0, sizeof arg);
+    bp.start = (long long)(first * SEC);
+    bp.length = (long long)(nsec * SEC);
+    bp.pno = pno;
+    arg.op = op;
+    arg.datalen = (int)sizeof bp;
+    arg.data = &bp;
+    return ioctl(fd, BLKPG, &arg);
+}
+
+/* partitions whose size or position the job changed, so the kernel's copy can be brought in line */
+struct pchg { int pno; uint64_t of, on, nf, nn; };
+
+static void kernel_update(int fd, const struct pchg *c, int nc, int sh_pno, uint64_t sh_first, uint64_t sh_n,
+                          const char *devname)
+{
+    if (ioctl(fd, BLKRRPART, 0) == 0) {
+        LOG("the kernel re-read the partition table");
+    } else {
+        int e = errno;
+        LOG("BLKRRPART refused (%s), updating the kernel's partition list directly", strerror(e));
+        for (int i = 0; i < nc; i++) {
+            int r;
+            if (c[i].of == c[i].nf) r = kpart(fd, BLKPG_RESIZE_PARTITION, c[i].pno, c[i].nf, c[i].nn);
+            else if ((r = kpart(fd, BLKPG_DEL_PARTITION, c[i].pno, 0, 0)) == 0)
+                r = kpart(fd, BLKPG_ADD_PARTITION, c[i].pno, c[i].nf, c[i].nn);
+            if (r) LOG("partition %d: kernel update failed: %s", c[i].pno, strerror(errno));
+        }
+        if (kpart(fd, BLKPG_ADD_PARTITION, sh_pno, sh_first, sh_n)) {
+            LOG("adding SHARE to the kernel failed: %s (it shows up after a reboot)", strerror(errno));
+            return;
+        }
+        LOG("SHARE added to the running kernel as %s", devname);
+    }
+    /* BLKPG cannot set the partition name, so PARTNAME=SHARE is missing from sysfs until the next boot reads the
+     * GPT. Leave the device name where the launcher and the boot logger look for it. */
+    FILE *f = fopen(RGOS_SHARE_DEV, "w");
+    if (f) { fprintf(f, "%s\n", devname); fclose(f); }
+}
+
+static int share_do(int fd, int test, const char *devpath)
 {
     off_t sz = lseek(fd, 0, SEEK_END);
     if (sz <= 0) { LOG("cannot get the device size"); return -1; }
@@ -300,6 +354,8 @@ static int share_do(int fd, int test)
     /* new layout. A133: keep boot/env/env-redund, shrink boot-resource and userdata, SHARE after them.
      * S: everything stays where build.sh put it, SHARE goes behind the last partition. */
     uint64_t cursor = 0;
+    struct pchg chg[2];
+    int nchg = 0;
     if (ir >= 0) {
         if (i3 >= 0) SKIP("ramdisk and env-redund together: not a layout this knows, skipping");
         for (uint32_t i = 0; i < nent; i++) {
@@ -329,6 +385,7 @@ static int share_do(int fd, int test)
                  * and the next boot would fail to mount it. */
                 if (k == 0 && g64(pe + 32) == s && g64(pe + 40) + 1 - s > n && g64(pe + 40) + 1 - s <= 133120 * 2)
                     n = g64(pe + 40) + 1 - s;       /* <= 130 MiB: ours (ROOTFS_MAX 128 MiB + 1 MiB), not Knulli's multi-GiB one */
+                if (nchg < 2) chg[nchg++] = (struct pchg){shrink[k] + 1, g64(pe + 32), g64(pe + 40) + 1 - g64(pe + 32), s, n};
                 ent_set(pe, s, s + n - 1);
                 cursor = s + n;
             }
@@ -377,10 +434,16 @@ static int share_do(int fd, int test)
         return -1;
     }
     free(ent);
-#ifdef BLKRRPART
-    if (!test) ioctl(fd, BLKRRPART, 0);                  /* best effort: the kernel may refuse */
-#endif
-    (void)test;
+    if (!test) {
+        char devname[48] = "mmcblk0p";
+        if (devpath) {
+            const char *b = strrchr(devpath, '/');
+            b = b ? b + 1 : devpath;
+            size_t bl = strlen(b);
+            snprintf(devname, sizeof devname, "%s%s%d", b, bl && b[bl - 1] >= '0' && b[bl - 1] <= '9' ? "p" : "", free_slot + 1);
+        }
+        kernel_update(fd, chg, nchg, free_slot + 1, sh_start, sh_n, devname);
+    }
     LOG("done");
     return 0;
 }
@@ -389,7 +452,7 @@ int share_run(const char *path, int test)
 {
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) { LOG("cannot open %s: %s", path, strerror(errno)); return -1; }
-    int rc = share_do(fd, test);
+    int rc = share_do(fd, test, path);
     close(fd);
     return rc;
 }
