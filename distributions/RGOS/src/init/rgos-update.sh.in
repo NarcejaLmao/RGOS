@@ -9,7 +9,7 @@ if [ "${RGOS_UPDATE_RAM:-0}" != 1 ]; then
     rt=/tmp/rgos-update-rt
     if mkdir -p "$rt" && cp /bin/busybox "$rt/busybox" && cp "$0" "$rt/update.sh"; then
         cp /sbin/rgos-update-screen "$rt/update-screen" 2>/dev/null || :    # optional: update without it
-        for a in sh sed head mount tar sha256sum find sort dd sync umount reboot mkdir rm mv basename cp sleep date ln wc cat; do
+        for a in sh sed head mount tar sha256sum find sort dd sync umount reboot mkdir rm mv basename cp sleep date ln wc cat od df ls zcat; do
             ln -sf busybox "$rt/$a"
         done
         RGOS_UPDATE_RAM=1 PATH="$rt" exec "$rt/busybox" sh "$rt/update.sh"
@@ -25,6 +25,16 @@ i=0
 while [ "$i" -lt 20 ]; do
     set -- /sys/class/block/mmcblk*p*
     [ -e "$1/uevent" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+# The kernel registers the partitions one after another, SHARE (the last one) at the end, so the first one showing
+# up does not mean the list is complete: wait until it stops growing, or SHARE is missed and the update skipped.
+prev=""
+while [ "$i" -lt 25 ]; do
+    set -- /sys/class/block/mmcblk*p*
+    [ "$*" = "$prev" ] && break
+    prev="$*"
     sleep 1
     i=$((i + 1))
 done
@@ -64,7 +74,32 @@ bad() {
     exit 1
 }
 rm -rf "$tmp"; mkdir -p "$tmp" || bad "cannot create the work folder on SHARE"
-tar -xf "$archive" -C "$tmp" || bad "cannot unpack the archive (damaged, or SHARE is full)"
+# Say what the file really is, so a failure can be told apart from a bad copy, a wrong download or a full card.
+asize="$(wc -c < "$archive")"
+magic="$(dd if="$archive" bs=1 count=4 2>/dev/null | od -An -tx1 2>/dev/null | sed 's/^ *//')" || magic="?"
+ustar="$(dd if="$archive" bs=1 skip=257 count=5 2>/dev/null | od -An -c 2>/dev/null | sed 's/^ *//')" || ustar="?"
+echo "Archive size $asize B, first bytes: ${magic:-?}, tar magic at 257: ${ustar:-?}"
+df -k /mnt/share 2>/dev/null | sed -n '2p' | sed 's/^/SHARE free space (df -k): /' || :
+taropt=""
+case "$magic" in
+    "1f 8b"*) echo "Archive is gzip-compressed; unpacking it as .tar.gz"; taropt="z";;
+    "50 4b"*) bad "this is a ZIP file, not a tar: unzip it on your computer and copy the .tar inside to SHARE/update";;
+    "fd 37"*) bad "this is an xz-compressed file, not a tar: extract the .tar on your computer and copy that to SHARE/update";;
+esac
+if [ "$asize" -lt 1024 ] || [ $((asize % 512)) -ne 0 ]; then
+    echo "WARNING: size $asize B is not a whole number of 512-byte tar blocks: the copy is probably incomplete"
+fi
+if ! tar -x${taropt}f "$archive" -C "$tmp"; then
+    echo "tar failed; files unpacked so far:"; ls -l "$tmp" || :
+    # Retry once from a clean state with the page cache dropped: tells a bad file from a bad first read of it.
+    sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
+    rm -rf "$tmp"; mkdir -p "$tmp" || bad "cannot create the work folder on SHARE"
+    tar -x${taropt}f "$archive" -C "$tmp" || {
+        echo "tar failed again; files unpacked so far:"; ls -l "$tmp" || :
+        bad "cannot unpack the archive ($asize B, starts with ${magic:-?}): it is damaged or incomplete (copy it again and eject the card safely), or SHARE is full"
+    }
+    echo "Second unpack attempt succeeded"
+fi
 [ -f "$tmp/update.conf" ] && [ -f "$tmp/boot.img" ] && [ -f "$tmp/payload.bin" ] && [ -f "$tmp/SHA256SUMS" ] || bad "Update archive is incomplete"
 DEVICE="$(sed -nE 's/^DEVICE="([^"]*)"$/\1/p' "$tmp/update.conf")"
 BOOT_FS="$(sed -nE 's/^BOOT_FS="([^"]*)"$/\1/p' "$tmp/update.conf")"
