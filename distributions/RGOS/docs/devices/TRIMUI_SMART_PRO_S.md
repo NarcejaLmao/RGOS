@@ -36,7 +36,7 @@ Optional kernel-command-line overrides remain supported:
 
 ## Image layout and storage
 
-The Smart Pro S workflow uses the KNULLI Smart Pro S image as the source of the board-specific boot chain. RG OS keeps the device's GPT identities and writes its boot image and payload to the Smart Pro S-specific partitions (`userdata` for the RetroArch payload). The image assembler validates partition bounds and reads the GPT by partition name rather than relying on the Smart Pro's A133 partition numbers.
+The Smart Pro S workflow uses the KNULLI Smart Pro S image as the source of the board-specific boot chain and keeps its stock partition table unchanged, like every other device (`boot-resource`, `env`, `boot`, `ramdisk`, `userdata`). RG OS writes its boot image to `boot`, its stage-1 ramdisk to `ramdisk`, and the RetroArch payload to the start of Knulli's 512 MiB `userdata` partition (`boot-resource` stays Knulli's). The build refuses a payload that does not fit. Because `userdata` is the last partition, the flashed image is about 6 GiB (the gzip is small). `COMPACT_LAYOUT=1` builds the experimental re-laid-out table instead.
 
 The first boot creates the exFAT `SHARE` partition in free card space. ROMs and user data are stored under `/share`, for example `/share/roms/nes` and `/share/saves`.
 
