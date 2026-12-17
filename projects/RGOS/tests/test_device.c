@@ -248,6 +248,23 @@ int main(void)
                 }
                 led_change(1, 1); led_split = 0; led_color_r = 0; tz_load();
                 check(led_split == 1 && led_color_r == 7, "led split: setting and right colour are restored");
+                {   /* follow mode: a 64x48 XRGB picture */
+                    static uint32_t px[48][64];
+                    struct fbi sc = {(unsigned char *)px, 64, 48, 32, 64 * 4, 16, 8, 8, 8, 0, 8};
+                    int ow = LW, oh = LH, orot = ROT; LW = 64; LH = 48; ROT = 0;
+                    for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) px[y][x] = y < 36 ? 0x20C020 : 0xC02020;
+                    check(screen_color(&sc, 0, 64) == 0x20FF20 || (screen_color(&sc, 0, 64) >> 8 & 255) == 255, "led follow: mostly green screen gives green");
+                    memset(px, 0, sizeof px);
+                    check(screen_color(&sc, 0, 64) == 0, "led follow: black screen turns the LEDs off");
+                    for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) px[y][x] = x < 32 ? 0xFF0000 : 0x0000FF;
+                    led_split = 1; led_shown[0] = led_shown[1] = -1;
+                    led_follow_step(&sc);
+                    check(led_shown[0] == 0xFF0000 && led_shown[1] == 0x0000FF, "led follow split: each ring takes its half");
+                    LW = ow; LH = oh; ROT = orot;
+                }
+                led_follow = 1; led_changed(); led_follow = 0; tz_load();
+                check(led_follow == 1, "led follow: setting is restored");
+                led_follow = 0; led_shown[0] = led_shown[1] = -1;
                 led_split = 0; led_color_r = 0;
                 led_dir = "/nonexistent/led_anim"; led_dirty = 1;
                 check(led_apply() < 0 && !led_dirty, "led: no controller -> reports failure, does not retry forever");
