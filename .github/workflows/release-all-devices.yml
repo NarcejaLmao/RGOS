@@ -200,6 +200,15 @@ jobs:
           sudo DEBUG=1 DEVICE="$DEVICE" bash tools/grab_kmods.sh "$image" "$PWD/kmods"
           sudo chown -R "$(id -u):$(id -g)" kmods
           echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
+          if [[ "$DEVICE" == trimui-smart-pro || "$DEVICE" == trimui-brick ]]; then
+            # GPU stack (EGL/GLES, PowerVR modules, Knulli's GLES Flycast) for hardware-rendered cores such as Dreamcast
+            if sudo DEBUG=1 bash tools/grab_gpu.sh "$image" "$PWD/gpu"; then
+              sudo chown -R "$(id -u):$(id -g)" gpu
+              echo "GPU_DIR=$PWD/gpu" >> "$GITHUB_ENV"
+            else
+              echo "::warning::no GPU stack found in the Knulli image: Dreamcast will not run"
+            fi
+          fi
 
       - name: Cache Buildroot downloads
         uses: actions/cache@v4
