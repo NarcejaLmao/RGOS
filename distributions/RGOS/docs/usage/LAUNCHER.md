@@ -8,7 +8,7 @@
 | A or Start | Select / play |
 | B | Back |
 | X | Add or remove a favorite (in game lists) |
-| L / R | Adjust a value (in Settings) |
+| L / R | Adjust a value (in Settings); in the Scraper's system list, jump 5 rows |
 | Select + Start | Quit the running game back to the launcher |
 | Menu + Start | Force-quit the running game (TrimUI) |
 
@@ -42,6 +42,11 @@ Favorites and history are plain text files, `SHARE/config/favorites.txt` and
   **Forget network**. The network is saved in
   `SHARE/config/wifi.conf`. The Wi-Fi driver is bundled for the Smart Pro; if it cannot start, the
   status line says why and `SHARE/logs/wifi.log` has details.
+
+- **Scraper**: downloads cover art for your games from the LaunchBox Games Database, 3D box art
+  first. **Start scraping** / **Stop scraping**, **Update database**, **Select all / none**, and one
+  switch per system to choose which systems are scraped (the choice is remembered). Needs Wi-Fi.
+  Details in [COVER_ART.md](../artwork/COVER_ART.md#scraping-settings--scraper).
 
 Settings and controller mappings are saved in `SHARE/config/rgos.cfg`, so they survive restarts and OS updates that preserve SHARE. The first-boot mapper starts after SHARE is mounted and the controller is detected.
 

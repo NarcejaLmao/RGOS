@@ -1,8 +1,9 @@
 # Cover art
 
-Cover art is **not scraped, downloaded or fetched automatically**. You supply the
-images yourself and the launcher shows the one that matches the selected game, beside
-the ROM list.
+The launcher shows the image that matches the selected game beside the ROM list. You can
+supply the images yourself, or let **Settings > Scraper** download them from the LaunchBox
+Games Database (see [Scraping](#scraping-settings--scraper) below). Either way the images
+are plain files on the SHARE partition, so you can mix both and replace any of them.
 
 ## Where to put files
 
@@ -45,3 +46,52 @@ lower case. The launcher tries them in this order: png, jpg, jpeg, bmp, gif, tga
 - Cover art is only shown in the ROM list of a system, not on Favorites or History.
 - Small files load fastest. Something around 400x400 pixels is plenty for the panel.
 - Names must match exactly, including spaces and punctuation.
+
+## Scraping (Settings > Scraper)
+
+**Settings > Scraper** downloads box art for the games you already have.
+
+| Row | What it does |
+|---|---|
+| **Start scraping** / **Stop scraping** | Starts a run for the selected systems, or stops the one in progress. |
+| **Update database** | Downloads a fresh copy of the LaunchBox database. |
+| **Select all / none** | Switches every system on, or every system off. |
+| *one row per system* | Switch (A) to include that system. Only systems that have games and that LaunchBox knows are listed. |
+
+Your selection is remembered in `SHARE/scraper/systems.txt`.
+
+**Needs:** the SHARE partition mounted and Wi-Fi connected (Settings > Connectivity).
+
+**How a run goes**
+
+1. The first run downloads the LaunchBox database (`Metadata.zip`, one large file) to
+   `SHARE/scraper/`. It is kept, so later runs skip this step; use **Update database** to refresh it.
+2. Every game of the selected systems that has no art yet is matched by system and title.
+   Region tags such as `(USA)`, a leading or trailing "The", and punctuation are ignored, so
+   `Legend of Zelda, The (USA).nes` finds *The Legend of Zelda*. Matching takes a few minutes.
+3. For each match the best available image is downloaded into `SHARE/boxart/<system-folder>/`
+   under the ROM's name. **3D art comes first**, then flat art, in this order:
+
+   1. Box - 3D
+   2. Cart - 3D
+   3. Box - Front (then the reconstructed front, then fan art of the front)
+   4. Cart - Front
+   5. Title screenshot
+   6. Gameplay screenshot
+
+   Within one type, North America is preferred, then World / unspecified, then other regions.
+   A game with none of these types is skipped.
+
+The progress line shows at the top of the screen ("Downloading 12 of 87", "Done: 80 of 87 games
+got art"). A run keeps going if you leave the Scraper screen, and is stopped when you start a game.
+
+**Good to know**
+
+- Games that already have art are skipped and never overwritten. To get new art for a game, delete
+  its image from `SHARE/boxart/` first.
+- A run handles up to 8192 games; run it again for the rest.
+- Matching is by title, so it works best with normal No-Intro or Redump style names. Arcade ROM
+  sets (CPS, FBNeo, MAME) are named by short codes like `sf2.zip`, but LaunchBox lists games by their
+  full title, so those usually need art supplied by hand.
+- 3D box art has a transparent background; it is blended onto the panel as described above.
+
