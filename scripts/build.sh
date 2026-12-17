@@ -417,7 +417,7 @@ stage_system() {
     cp -L "$T/bin/busybox" "$ROOTFS/bin/busybox"
     local applet
     for applet in sh sed head mount tar sha256sum find sort dd sync umount reboot \
-                  mkdir rm mv basename cp sleep date ln wc cat; do
+                  mkdir rm mv basename cp sleep date ln wc cat od df ls zcat; do
         ln -sf busybox "$ROOTFS/bin/$applet"
     done
     ln -sf ../bin/busybox "$ROOTFS/sbin/reboot"
