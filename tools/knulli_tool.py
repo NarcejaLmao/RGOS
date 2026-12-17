@@ -200,7 +200,7 @@ def bootimg_total_size(first_page_bytes):
 
 
 DROP_PREFIXES = ("root=", "rootfstype=", "rootflags=", "rootwait", "init=", "rdinit=",
-                 "panic=", "console=", "loglevel=", "ro", "rw", "quiet", "splash",
+                 "panic=", "console=", "loglevel=", "quiet", "splash",
                  "initrd=", "androidboot.selinux", "earlycon")
 
 
