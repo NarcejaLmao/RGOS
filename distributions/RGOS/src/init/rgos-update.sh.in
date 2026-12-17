@@ -8,6 +8,7 @@ if [ "${RGOS_UPDATE_RAM:-0}" != 1 ]; then
     export PATH
     rt=/tmp/rgos-update-rt
     if mkdir -p "$rt" && cp /bin/busybox "$rt/busybox" && cp "$0" "$rt/update.sh"; then
+        cp /sbin/rgos-update-screen "$rt/update-screen" 2>/dev/null || :    # optional: update without it
         for a in sh sed head mount tar sha256sum find sort dd sync umount reboot mkdir rm mv basename cp sleep date ln wc cat; do
             ln -sf busybox "$rt/$a"
         done
@@ -43,6 +44,10 @@ mkdir -p /mnt/share/update || { echo "Could not create SHARE/update"; umount /mn
 archive="$(find /mnt/share/update -maxdepth 1 -type f -name '*.tar' ! -name '._*' 2>/dev/null | sort | head -n1)"
 [ -n "$archive" ] || { echo "No update archive found"; umount /mnt/share; exit 0; }
 echo "Found update archive: $archive"
+# Update screen (best effort: a display problem must never stop an update).
+show() { "${0%/*}/update-screen" "$1" "$2" || :; }
+show "UPDATING" "DO NOT TURN OFF"
+trap 'rc=$?; if [ "$rc" != 0 ]; then show "UPDATE FAILED" "STARTING SYSTEM"; sleep 5; fi' EXIT
 # Unpack on SHARE, not in /tmp: /tmp is RAM, and the payload image is far bigger than what a 1 GB handheld can spare.
 tmp=/mnt/share/update/.work
 # An archive that cannot be applied is moved to update/failed, otherwise it would be tried again (and fail
@@ -116,5 +121,8 @@ mv "$archive" "/mnt/share/update/applied/$(basename "$archive")"
 sync
 umount /mnt/share
 echo "Update applied successfully; rebooting"
+trap - EXIT
+show "UPDATE COMPLETE" "RESTARTING"
+sleep 2
 reboot -f
 exit 10

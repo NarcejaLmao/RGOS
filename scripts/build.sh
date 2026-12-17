@@ -325,7 +325,7 @@ build_buildroot() {
     fi
     make "${args[@]}"
     local f
-    for f in opt/rgos/init opt/rgos/stage1 opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/etc/retroarch.cfg; do
+    for f in opt/rgos/init opt/rgos/update-screen opt/rgos/stage1 opt/rgos/bin/rgos-launcher opt/rgos/bin/retroarch opt/rgos/etc/retroarch.cfg; do
         [[ -f "$BR_OUT/target/$f" ]] || die "Buildroot did not produce target/$f"
     done
     file_is_aarch64 "$BR_OUT/target/opt/rgos/bin/retroarch" || die "RetroArch was not built for aarch64"
@@ -407,6 +407,8 @@ stage_system() {
     sed -e "s|@DEVICE@|$DEVICE|g" -e "s|@PAYLOAD_PART@|$PAYLOAD_PART|g" \
         -e "s|@BOOT_FS@|$BOOT_FS|g" "$ROOT/distributions/RGOS/src/init/rgos-update.sh.in" > "$ROOTFS/sbin/rgos-update"
     chmod 0755 "$ROOTFS/sbin/rgos-update"
+    cp "$T/opt/rgos/update-screen" "$ROOTFS/sbin/rgos-update-screen"
+    chmod 0755 "$ROOTFS/sbin/rgos-update-screen"
     [[ -x "$T/bin/busybox" ]] || die "Buildroot BusyBox is missing; required for boot-time updates"
     # Keep BusyBox static: the updater runs a RAM copy of it while it overwrites the partition it came from.
     if readelf -l "$T/bin/busybox" 2>/dev/null | grep -q 'Requesting program interpreter'; then
