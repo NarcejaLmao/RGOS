@@ -45,8 +45,9 @@ archive="$(find /mnt/share/update -maxdepth 1 -type f -name '*.tar' ! -name '._*
 [ -n "$archive" ] || { echo "No update archive found"; umount /mnt/share; exit 0; }
 echo "Found update archive: $archive"
 # Update screen (best effort: a display problem must never stop an update).
-show() { "${0%/*}/update-screen" "$1" "$2" || :; }
-show "UPDATING" "DO NOT TURN OFF"
+show() { "${0%/*}/update-screen" "$@" || :; }
+progress() { show "UPDATING" "DO NOT TURN OFF" "$1"; }
+progress 0
 trap 'rc=$?; if [ "$rc" != 0 ]; then show "UPDATE FAILED" "STARTING SYSTEM"; sleep 5; fi' EXIT
 # Unpack on SHARE, not in /tmp: /tmp is RAM, and the payload image is far bigger than what a 1 GB handheld can spare.
 tmp=/mnt/share/update/.work
@@ -71,6 +72,7 @@ PAYLOAD_PART="$(sed -nE 's/^PAYLOAD_PART="([^"]*)"$/\1/p' "$tmp/update.conf")"
 [ "$DEVICE" = "@DEVICE@" ] || bad "Wrong device update: $DEVICE"
 case "$BOOT_FS" in raw|fat) ;; *) bad "Invalid boot filesystem";; esac
 case "$PAYLOAD_PART" in boot-resource|userdata) ;; *) bad "Invalid payload partition";; esac
+progress 30
 (cd "$tmp" && sha256sum -c SHA256SUMS) || bad "checksum mismatch, the archive is damaged"
 boot_part=""; payload_part=""
 for sys in /sys/class/block/mmcblk*p*; do
@@ -102,6 +104,7 @@ if [ "$BOOT_FS" = raw ]; then
     fi
 fi
 sync
+progress 45
 echo "Writing boot image to $boot_part ($BOOT_FS)"
 if [ "$BOOT_FS" = fat ]; then
     mkdir -p /mnt/boot
@@ -113,7 +116,15 @@ else
     dd if="$tmp/boot.img" of="$boot_part" bs=4M conv=fsync
 fi
 echo "Writing payload image to $payload_part"
-dd if="$tmp/payload.bin" of="$payload_part" bs=4M conv=fsync
+progress 50
+# 16 MiB at a time, so the bar can move from 50 to 100 %. A failed chunk ends the script (set -e).
+chunks=$(( (psz + 16777215) / 16777216 ))
+n=0
+while [ "$n" -lt "$chunks" ]; do
+    dd if="$tmp/payload.bin" of="$payload_part" bs=4M count=4 skip=$((n * 4)) seek=$((n * 4)) conv=fsync
+    n=$((n + 1))
+    progress $((50 + 50 * n / chunks))
+done
 sync
 rm -rf "$tmp"
 mkdir -p /mnt/share/update/applied
