@@ -42,19 +42,31 @@ fi
 mkdir -p /mnt/share/update || { echo "Could not create SHARE/update"; umount /mnt/share; exit 1; }
 archive="$(find /mnt/share/update -maxdepth 1 -type f -name '*.tar' 2>/dev/null | sort | head -n1)"
 [ -n "$archive" ] || { echo "No update archive found"; umount /mnt/share; exit 0; }
-tmp=/tmp/rgos-update
-rm -rf "$tmp"; mkdir -p "$tmp"
-tar -xf "$archive" -C "$tmp"
-[ -f "$tmp/update.conf" ] && [ -f "$tmp/boot.img" ] && [ -f "$tmp/payload.bin" ] || {
-    echo "Update archive is incomplete"; exit 1;
+echo "Found update archive: $archive"
+# Unpack on SHARE, not in /tmp: /tmp is RAM, and the payload image is far bigger than what a 1 GB handheld can spare.
+tmp=/mnt/share/update/.work
+# An archive that cannot be applied is moved to update/failed, otherwise it would be tried again (and fail
+# again) on every single boot. Nothing has been written to the boot/payload partitions when this is called.
+bad() {
+    echo "Update rejected: $1"
+    rm -rf "$tmp"
+    if mkdir -p /mnt/share/update/failed && mv "$archive" "/mnt/share/update/failed/$(basename "$archive")"; then
+        echo "Moved $(basename "$archive") to SHARE/update/failed"
+    fi
+    sync
+    umount /mnt/share
+    exit 1
 }
+rm -rf "$tmp"; mkdir -p "$tmp" || bad "cannot create the work folder on SHARE"
+tar -xf "$archive" -C "$tmp" || bad "cannot unpack the archive (damaged, or SHARE is full)"
+[ -f "$tmp/update.conf" ] && [ -f "$tmp/boot.img" ] && [ -f "$tmp/payload.bin" ] && [ -f "$tmp/SHA256SUMS" ] || bad "Update archive is incomplete"
 DEVICE="$(sed -nE 's/^DEVICE="([^"]*)"$/\1/p' "$tmp/update.conf")"
 BOOT_FS="$(sed -nE 's/^BOOT_FS="([^"]*)"$/\1/p' "$tmp/update.conf")"
 PAYLOAD_PART="$(sed -nE 's/^PAYLOAD_PART="([^"]*)"$/\1/p' "$tmp/update.conf")"
-[ "$DEVICE" = "@DEVICE@" ] || { echo "Wrong device update: $DEVICE"; exit 1; }
-case "$BOOT_FS" in raw|fat) ;; *) echo "Invalid boot filesystem"; exit 1;; esac
-case "$PAYLOAD_PART" in boot-resource|userdata) ;; *) echo "Invalid payload partition"; exit 1;; esac
-(cd "$tmp" && sha256sum -c SHA256SUMS)
+[ "$DEVICE" = "@DEVICE@" ] || bad "Wrong device update: $DEVICE"
+case "$BOOT_FS" in raw|fat) ;; *) bad "Invalid boot filesystem";; esac
+case "$PAYLOAD_PART" in boot-resource|userdata) ;; *) bad "Invalid payload partition";; esac
+(cd "$tmp" && sha256sum -c SHA256SUMS) || bad "checksum mismatch, the archive is damaged"
 boot_part=""; payload_part=""
 for sys in /sys/class/block/mmcblk*p*; do
     [ -e "$sys/uevent" ] || continue
@@ -65,16 +77,27 @@ for sys in /sys/class/block/mmcblk*p*; do
         boot-resource|userdata) if [ "$part" = "$PAYLOAD_PART" ]; then payload_part="$dev"; fi ;;
     esac
 done
-[ -b "$boot_part" ] && [ -b "$payload_part" ] || { echo "Required boot/payload partitions not found"; exit 1; }
+if ! { [ -b "$boot_part" ] && [ -b "$payload_part" ]; }; then
+    echo "Required boot/payload partitions not found"
+    rm -rf "$tmp"; umount /mnt/share
+    exit 1
+fi
 # The RG OS image is mounted straight from this partition, so it has to fit it (cards set up by an older RG OS
-# have 64 MiB here): refuse instead of overwriting the next partition.
+# have 64 MiB here): refuse instead of overwriting the next partition. The same goes for a raw boot image.
 psz="$(wc -c < "$tmp/payload.bin")"
 read -r psec < "/sys/class/block/${payload_part##*/}/size"
 if [ "$psz" -gt $((psec * 512)) ]; then
-    echo "Update image ($psz B) does not fit the $PAYLOAD_PART partition ($((psec * 512)) B): re-flash the card with the full RG OS image"
-    exit 1
+    bad "Update image ($psz B) does not fit the $PAYLOAD_PART partition ($((psec * 512)) B): re-flash the card with the full RG OS image"
+fi
+if [ "$BOOT_FS" = raw ]; then
+    bsz="$(wc -c < "$tmp/boot.img")"
+    read -r bsec < "/sys/class/block/${boot_part##*/}/size"
+    if [ "$bsz" -gt $((bsec * 512)) ]; then
+        bad "Boot image ($bsz B) does not fit the boot partition ($((bsec * 512)) B)"
+    fi
 fi
 sync
+echo "Writing boot image to $boot_part ($BOOT_FS)"
 if [ "$BOOT_FS" = fat ]; then
     mkdir -p /mnt/boot
     mount -t vfat "$boot_part" /mnt/boot
@@ -84,8 +107,10 @@ if [ "$BOOT_FS" = fat ]; then
 else
     dd if="$tmp/boot.img" of="$boot_part" bs=4M conv=fsync
 fi
+echo "Writing payload image to $payload_part"
 dd if="$tmp/payload.bin" of="$payload_part" bs=4M conv=fsync
 sync
+rm -rf "$tmp"
 mkdir -p /mnt/share/update/applied
 mv "$archive" "/mnt/share/update/applied/$(basename "$archive")"
 sync
