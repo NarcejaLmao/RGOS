@@ -12,6 +12,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "rgos.h"
+
 #define LOG_MAX (192 * 1024)
 static char lg[LOG_MAX];
 static size_t ln;
@@ -105,6 +107,15 @@ static int find_share(char *dev, size_t n)
         if (hit) { if (strlen(e->d_name) + 6 > n) continue; snprintf(dev, n, "/dev/%s", e->d_name); if (d) closedir(d); return 0; }
     }
     if (d) closedir(d);
+    {   /* SHARE was just created by the first-boot job and added to the running kernel: no PARTNAME in sysfs yet */
+        char name[64] = "", path[96];
+        FILE *f = fopen(RGOS_SHARE_DEV, "r");
+        if (f) { if (fscanf(f, "%63[A-Za-z0-9]", name) != 1) name[0] = 0; fclose(f); }
+        if (name[0] && (size_t)snprintf(path, sizeof path, "/dev/%s", name) < sizeof path && !access(path, F_OK) && strlen(path) + 1 <= n) {
+            snprintf(dev, n, "%s", path);
+            return 0;
+        }
+    }
     return -1;
 }
 
