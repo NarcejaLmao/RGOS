@@ -40,7 +40,7 @@ if ! mount -t exfat "$share_part" /mnt/share 2>/dev/null; then
 fi
 # Always provision the user-facing update drop folder on SHARE, including fresh installs.
 mkdir -p /mnt/share/update || { echo "Could not create SHARE/update"; umount /mnt/share; exit 1; }
-archive="$(find /mnt/share/update -maxdepth 1 -type f -name '*.tar' 2>/dev/null | sort | head -n1)"
+archive="$(find /mnt/share/update -maxdepth 1 -type f -name '*.tar' ! -name '._*' 2>/dev/null | sort | head -n1)"
 [ -n "$archive" ] || { echo "No update archive found"; umount /mnt/share; exit 0; }
 echo "Found update archive: $archive"
 # Unpack on SHARE, not in /tmp: /tmp is RAM, and the payload image is far bigger than what a 1 GB handheld can spare.
