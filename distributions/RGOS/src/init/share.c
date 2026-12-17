@@ -11,8 +11,8 @@
  *    the GPT commit, the next boot simply starts over. If a valid exFAT volume of the right
  *    size is already there (card re-flashed), it is adopted instead of formatted, so SHARE
  *    survives re-flashing.
- *  - Smart Pro S (boot-resource, env, boot, ramdisk, userdata; no env-redund): build.sh already
- *    laid those partitions out compactly, so nothing is moved or shrunk there. SHARE simply takes
+ *  - Smart Pro S (boot-resource, env, boot, ramdisk, userdata; no env-redund): Knulli's stock table is
+ *    kept (userdata is the 512 MiB payload partition), so nothing is moved or shrunk there. SHARE simply takes
  *    all the free space behind the last partition.
  *  - Runs once: when a partition named SHARE exists it does nothing.
  *

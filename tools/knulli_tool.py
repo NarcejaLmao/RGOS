@@ -1032,6 +1032,10 @@ def cmd_assemble(a):
             die("payload file is not a valid RG OS partition image (squashfs/ext4) or is larger than "
                 f"{PAYLOAD_MAX} B")
         print(f"payload kind   : {kind}, {len(payload)} B")
+        if pay_key == "data_offset" and not a.compact and not a.tsp_layout and lay.get("data_size") \
+                and len(payload) > lay["data_size"]:
+            die(f"payload ({len(payload)} B) does not fit Knulli's userdata partition ({lay['data_size']} B); "
+                "shrink it (ROOTFS_COMP=xz, PREINSTALL_CORES=0) or build with COMPACT_LAYOUT=1", 2)
 
     backup = None
     total = 0
