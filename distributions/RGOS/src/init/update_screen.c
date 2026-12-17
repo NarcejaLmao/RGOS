@@ -1,4 +1,5 @@
-/* update_screen.c - full-screen message shown by rgos-update: rgos-update-screen "TITLE" "line under it".
+/* update_screen.c - full-screen message shown by rgos-update: rgos-update-screen "TITLE" "line under it" [percent].
+ * With a percent (0..100) a progress bar is drawn under the text.
  * Draws once to /dev/fb0 and exits; the picture stays up until something else draws. Static, so it can
  * run from RAM while the updater overwrites the system partition. */
 #include <fcntl.h>
@@ -51,13 +52,23 @@ static void text(const struct screen *s, int lw, int cy, int scale, const char *
     }
 }
 
-static void draw(const struct screen *s, const char *title, const char *sub)
+static void draw(const struct screen *s, const char *title, const char *sub, int pct)   /* pct < 0: no bar */
 {
     int turned = s->rot == 90 || s->rot == 270, lw = turned ? s->h : s->w, lh = turned ? s->w : s->h;
     for (int y = 0; y < lh; y++)
         for (int x = 0; x < lw; x++) put(s, x, y, s->bg);
     text(s, lw, lh * 2 / 5, lh / 80, title);
     text(s, lw, lh * 3 / 5, lh / 160, sub);
+    if (pct < 0) return;
+    if (pct > 100) pct = 100;
+    int bw = lw * 3 / 5, bh = lh / 24, bx = (lw - bw) / 2, by = lh * 3 / 4, edge = lh / 240 > 1 ? lh / 240 : 1;
+    int fill = (bw - 4 * edge) * pct / 100;
+    for (int y = 0; y < bh; y++)
+        for (int x = 0; x < bw; x++) {
+            int outline = x < edge || x >= bw - edge || y < edge || y >= bh - edge;
+            int filled = x >= 2 * edge && x < 2 * edge + fill && y >= 2 * edge && y < bh - 2 * edge;
+            if (outline || filled) put(s, bx + x, by + y, s->fg);
+        }
 }
 
 static int cmdline_value(const char *key, char *out, size_t n)
@@ -104,7 +115,11 @@ int main(int argc, char **argv)
 
     int tty = open("/dev/tty0", O_RDWR);                  /* stop the text console drawing over it */
     if (tty >= 0) ioctl(tty, KDSETMODE, KD_GRAPHICS);
-    draw(&s, argv[1], argv[2]);
+    size_t page = (size_t)s.stride * s.h;                 /* draw off screen, then copy: the bar must not flicker */
+    uint8_t *front = s.p, *back = malloc(page);
+    if (back) s.p = back;
+    draw(&s, argv[1], argv[2], argc > 3 ? atoi(argv[3]) : -1);
+    if (back) { memcpy(front, back, page); free(back); }
     ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
     ioctl(fd, FBIOPAN_DISPLAY, &v);
     return 0;
