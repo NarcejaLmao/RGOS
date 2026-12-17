@@ -21,6 +21,10 @@ checks = {
     "searches for tar archives in the created folder": "find /mnt/share/update -maxdepth 1 -type f -name '*.tar'" in updater,
     "reports and exits cleanly if folder creation fails": 'Could not create SHARE/update' in updater,
     "moves successfully applied archives into update/applied": 'mkdir -p /mnt/share/update/applied' in updater and 'mv "$archive"' in updater,
+    "unpacks on SHARE, not in RAM (/tmp)": "tmp=/mnt/share/update/.work" in updater and "tmp=/tmp/rgos-update" not in updater,
+    "rejected archives are moved to update/failed instead of retried every boot": "/mnt/share/update/failed" in updater and "bad() {" in updater,
+    "a damaged archive is reported, not a silent set -e exit": 'tar -xf "$archive" -C "$tmp" || bad' in updater,
+    "a raw boot image must fit the boot partition": 'does not fit the boot partition' in updater,
 }
 for label, ok in checks.items():
     print(('ok' if ok else 'FAIL') + ': ' + label)
