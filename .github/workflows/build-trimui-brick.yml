@@ -69,6 +69,13 @@ jobs:
           # the Brick shares the Smart Pro board but this is unverified: warn instead of failing the whole build
           test -f kmods/xradio_wlan_tsp.ko || echo "::warning::no xradio_wlan_tsp.ko in the Brick image: Wi-Fi will be unavailable"
           echo "KMODS_DIR=$PWD/kmods" >> "$GITHUB_ENV"
+          # GPU stack (EGL/GLES, PowerVR modules, Knulli's GLES Flycast) for hardware-rendered cores such as Dreamcast
+          if  sudo DEBUG=1 bash tools/grab_gpu.sh "$img" "$PWD/gpu"; then
+            sudo chown -R "$(id -u):$(id -g)" gpu
+            echo "GPU_DIR=$PWD/gpu" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no GPU stack found in the Knulli image: Dreamcast will not run"
+          fi
 
       - name: Cache Buildroot downloads
         uses: actions/cache@v4

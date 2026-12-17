@@ -23,4 +23,5 @@ for part in "${dev}"p[0-9]* "${dev}"[0-9]*; do
     done < <(find "$t/p" -maxdepth 3 -type f -size +1M 2>/dev/null)
     umount "$t/p"
 done
+[[ -n "${DEBUG:-}" ]] && echo "(DEBUG) searched the partitions of $dev for a squashfs (hsqs magic) containing libEGL/libGLESv2" >&2
 echo "no squashfs with libEGL/libGLESv2 found in $src (try DEBUG=1 python3 tools/grab_gpu.py <squashfs> <out>)" >&2; exit 1
