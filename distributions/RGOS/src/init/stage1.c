@@ -20,6 +20,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fb.h>
 #include <linux/watchdog.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -27,6 +28,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
@@ -74,9 +76,47 @@ static void nap(int ms)
     usleep((useconds_t)ms * 1000);
 }
 
+
+/* Progress colour on the panel. There is no text renderer and no log yet at this point, so a failure used to look
+ * like a plain black screen. Fill the whole framebuffer with one colour per stage:
+ *   blue    stage 1 is running (kernel + ramdisk are fine)
+ *   yellow  still waiting for the SD card partition after ~5 s
+ *   red     partition never appeared      orange  partition found, but it will not mount
+ *   magenta mounted, but no RG OS image   white   cannot execute /rgos/init
+ *   green   handing over to /rgos/init (the launcher splash replaces it)
+ * Best effort: silently does nothing if /dev/fb0 is missing. */
+static void paint(unsigned r, unsigned g, unsigned b)
+{
+    static int fd = -1;
+    if (fd < 0) fd = open("/dev/fb0", O_RDWR);
+    if (fd < 0) return;
+    struct fb_var_screeninfo v;
+    struct fb_fix_screeninfo x;
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &x)) return;
+    if (v.bits_per_pixel != 16 && v.bits_per_pixel != 32) return;
+    size_t len = (size_t)x.line_length * (v.yres_virtual ? v.yres_virtual : v.yres);
+    unsigned char *m = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) return;
+    unsigned rl = v.red.length ? v.red.length : (v.bits_per_pixel == 16 ? 5 : 8);
+    unsigned gl = v.green.length ? v.green.length : (v.bits_per_pixel == 16 ? 6 : 8);
+    unsigned bl = v.blue.length ? v.blue.length : (v.bits_per_pixel == 16 ? 5 : 8);
+    unsigned ro = v.red.length ? v.red.offset : (v.bits_per_pixel == 16 ? 11 : 16);
+    unsigned go = v.green.length ? v.green.offset : (v.bits_per_pixel == 16 ? 5 : 8);
+    unsigned bo = v.blue.length ? v.blue.offset : 0;
+    unsigned px = ((r >> (8 - rl)) << ro) | ((g >> (8 - gl)) << go) | ((b >> (8 - bl)) << bo);
+    if (v.bits_per_pixel == 32) { for (size_t i = 0; i + 4 <= len; i += 4) *(unsigned *)(m + i) = px; }
+    else                        { for (size_t i = 0; i + 2 <= len; i += 2) *(unsigned short *)(m + i) = (unsigned short)px; }
+    munmap(m, len);
+    ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
+    ioctl(fd, FBIOPAN_DISPLAY, &v);
+}
+
+static unsigned fail_rgb[3] = {255, 0, 0};
+
 static void fail(const char *why) __attribute__((noreturn));
 static void fail(const char *why)
 {
+    paint(fail_rgb[0], fail_rgb[1], fail_rgb[2]);
     say("RGOS stage1: %s", why);
     say("RGOS stage1: rebooting in 120 s (re-flash the card or apply a matching update)");
     for (int i = 0; i < 1200; i++) nap(100);
@@ -196,6 +236,7 @@ int main(void)
     int c = open("/dev/console", O_RDWR);
     if (c >= 0) { dup2(c, 0); dup2(c, 1); dup2(c, 2); if (c > 2) close(c); }
     say("RGOS stage1: start");
+    paint(0, 0, 255);
     wdt_feed();
     mkdir(ROOT_MNT, 0755);
 
@@ -204,18 +245,24 @@ int main(void)
     for (int i = 0; i < WAIT_SECONDS * 4; i++) {              /* the SD card may not be probed yet */
         if (!locate(want, dev, sizeof dev) && !access(dev, F_OK)) break;
         dev[0] = 0;
+        if (i == 20) paint(255, 255, 0);
         nap(250);
     }
     if (!dev[0]) {
+        fail_rgb[0] = 255; fail_rgb[1] = 0; fail_rgb[2] = 0;
         char m[120];
         snprintf(m, sizeof m, "no SD card partition named '%s' after %d s", want, WAIT_SECONDS);
         fail(m);
     }
+    fail_rgb[0] = 255; fail_rgb[1] = 128; fail_rgb[2] = 0;
     if (mount_image(dev)) fail("cannot mount the RG OS partition (kernel without squashfs/ext4, or image larger than the partition)");
+    fail_rgb[0] = 255; fail_rgb[1] = 0; fail_rgb[2] = 255;
     if (access(ROOT_MARK, F_OK) || access(ROOT_INIT, X_OK)) fail("partition mounted, but it holds no RG OS image (missing /.rgosfs or /init)");
 
     link_tree();
     if (wdt_fd >= 0) { close(wdt_fd); wdt_fd = -1; }           /* no magic close: the real init re-opens it at once */
+    paint(0, 255, 0);
+    fail_rgb[0] = 255; fail_rgb[1] = 255; fail_rgb[2] = 255;
     say("RGOS stage1: handing over to " ROOT_INIT);
     char *const argv[] = {"init", NULL};
     execv(ROOT_INIT, argv);
