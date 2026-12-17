@@ -538,6 +538,16 @@ build_ramdisk() {
     local rdx="$WORK/ramdisk-extra"
     rm -rf "$rdx"
     mkdir -p "$rdx/rgos"         # mount point of the RG OS partition
+    # Boot-critical modules (SD host, file systems, display) that Knulli's own ramdisk loads: stage 1 needs them
+    # before it can see the payload partition. Only Knulli's ramdisk copies, no firmware, under /kmods (not /lib).
+    if [[ "${KMODS_STAGE1:-1}" == 1 && "$DEVICE" == trimui-smart-pro-s ]]; then
+        local ktmp="$WORK/kmods-stage1"
+        rm -rf "$ktmp"; mkdir -p "$ktmp"
+        python3 -I "$TOOLS/knulli_tool.py" kmods --knulli-dir "$KNULLI_DIR" --output "$ktmp" || true
+        if [[ -d "$ktmp/lib/modules" ]]; then
+            mv "$ktmp/lib/modules" "$rdx/kmods"
+        fi
+    fi
     python3 -I "$TOOLS/knulli_tool.py" cpio --init "$WORK/init" --extra "$rdx" --output "$RD_FILE"
     log "Size report (boot.img only carries the kernel + this ramdisk)"
     ls -l "$RD_FILE" | awk '{printf "%10d  %s\n", $5, $NF}'
