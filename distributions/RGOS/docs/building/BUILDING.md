@@ -45,6 +45,7 @@ the header of `scripts/build.sh` for the full description.
 | `KNULLI_TAG`, `KNULLI_CODENAME`, `KNULLI_IMG_URL` | Which Knulli image to take boot files from |
 | `BOOT_FS` | `raw` (default) or `fat` boot partition layout |
 | `CMDLINE` | Extra kernel command line, e.g. `rgos.rot=270 rgos.fb=native` |
+| `GPU_DIR` | GPU stack for hardware-rendered cores (Flycast): libEGL/libGLESv2 + vendor libs, GPU modules and firmware, Knulli's GLES Flycast (`tools/grab_gpu.sh`). Smart Pro / Brick only |
 | `KMODS_DIR` | Extra kernel modules to put in the ramdisk (`tools/grab_kmods.sh`) |
 | `CORES_URL` | Base URL of the libretro buildbot cores packed into the image |
 | `BUILDROOT_VERSION`, `BUILDROOT_SHA256` | Buildroot release and optional checksum |
@@ -120,3 +121,17 @@ Notes:
   `logs/updater.log`) so it is not retried on every boot.
 * If stage 1 cannot find or mount the partition it prints the reason on the console/UART, feeds the
   watchdog for two minutes and then reboots.
+
+## GPU stack (Dreamcast / Flycast)
+
+```
+sudo tools/grab_gpu.sh <knulli-a133-trimui-smart-pro .img> gpu     # prints GPU_MANIFEST.txt
+GPU_DIR=$PWD/gpu DEVICE=trimui-smart-pro ./build.sh
+```
+
+The libraries are the GPU vendor's (proprietary, taken from Knulli, not redistributed by this repo). RetroArch does not link
+them: `rgos_gfx.c` `dlopen()`s `libEGL.so`/`libGLESv2.so`, makes an EGL pbuffer context, gives the core an FBO and reads each
+finished frame back into the normal scale/rotate path. `/init` loads the GPU modules (`pvrsrvkm`, `dc_sunxi`) with the other
+modules; check `/tmp/modload.log` and `/dev/pvrsrvkm` on the device. Flycast has to be a GLES build: the buildbot core only
+requests Vulkan / desktop OpenGL, so `grab_gpu.sh` also takes Knulli's Flycast if present. Set `RGOS_GPU_LIBDIR` to point the
+driver at another library directory. Untested on hardware.
