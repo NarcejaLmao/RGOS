@@ -8,7 +8,14 @@
  * RGOS_FB ("WxH:STRIDE:ROT", also set by the launcher) optionally describes a framebuffer layout
  * that differs from the kernel's reported geometry. The Smart Pro S target trusts fbdev by
  * default; an explicit board diagnostic can select a different layout. Without RGOS_FB, the
- * geometry fbdev reports is used. */
+ * geometry fbdev reports is used.
+ *
+ * Hardware rendering (-DRGOS_HW_GLES, set by patch_retroarch.py): for cores that ask for an OpenGL ES context
+ * (Flycast) the GPU vendor's libEGL.so / libGLESv2.so are dlopen()ed at run time (staged from the Knulli firmware by
+ * tools/grab_gpu.sh, no link-time dependency, no Khronos headers). The core renders into an FBO that this driver
+ * owns, inside an EGL pbuffer context. Every frame the finished image is read back with glReadPixels and goes through
+ * the same scale/rotate/convert path as a software frame, so the panel code does not depend on how the vendor EGL
+ * talks to the display. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +25,10 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <linux/fb.h>
+#ifdef RGOS_HW_GLES
+#include <dlfcn.h>
+#include <stdio.h>
+#endif
 
 #include <retro_miscellaneous.h>
 
@@ -46,6 +57,16 @@ typedef struct
    int rgb32;
    int quiet;                             /* launcher is playing the quit effect: leave the panel alone */
    long long next;                        /* frame pacing, ns */
+#ifdef RGOS_HW_GLES
+   struct retro_hw_render_callback *hwr;  /* non-NULL: the core renders with the GPU */
+   void *egl_lib, *gles_lib;
+   void *dpy, *cfg, *ctx, *surf;
+   unsigned fbo, tex, rbo, fbo_w, fbo_h;
+   unsigned char *rb;                     /* glReadPixels target, RGBA */
+   size_t rb_cap;
+   int hw_flip;                           /* core uses a bottom-left origin: image rows are bottom-up */
+   int hw_rgba;                           /* this frame's source is the RGBA read-back */
+#endif
 } rgos_t;
 
 static uint32_t rgos_pack(const rgos_t *g, int r, int gg, int b)
@@ -82,6 +103,256 @@ static void rgos_clear(rgos_t *g)
    }
    memcpy(g->fb, g->bb, (size_t)g->h * g->stride);
 }
+
+
+#ifdef RGOS_HW_GLES
+/* ---- minimal EGL / GLES2 ABI (stable, so no headers are needed) ---- */
+typedef void *EGLDisplay; typedef void *EGLConfig; typedef void *EGLContext; typedef void *EGLSurface;
+typedef int32_t EGLint; typedef unsigned EGLBoolean; typedef unsigned GLenum_t;
+#define X_EGL_SURFACE_TYPE 0x3033
+#define X_EGL_PBUFFER_BIT 0x0001
+#define X_EGL_RENDERABLE_TYPE 0x3040
+#define X_EGL_ES2_BIT 0x0004
+#define X_EGL_ES3_BIT 0x0040
+#define X_EGL_RED 0x3024
+#define X_EGL_GREEN 0x3023
+#define X_EGL_BLUE 0x3022
+#define X_EGL_ALPHA 0x3021
+#define X_EGL_DEPTH 0x3025
+#define X_EGL_STENCIL 0x3026
+#define X_EGL_NONE 0x3038
+#define X_EGL_WIDTH 0x3057
+#define X_EGL_HEIGHT 0x3056
+#define X_EGL_CTX_VER 0x3098
+#define X_EGL_ES_API 0x30A0
+#define X_GL_FRAMEBUFFER 0x8D40
+#define X_GL_RENDERBUFFER 0x8D41
+#define X_GL_COLOR_ATT0 0x8CE0
+#define X_GL_DEPTH_ATT 0x8D00
+#define X_GL_DEPTH_STENCIL_ATT 0x821A
+#define X_GL_DEPTH16 0x81A5
+#define X_GL_DEPTH24_STENCIL8 0x88F0
+#define X_GL_TEXTURE_2D 0x0DE1
+#define X_GL_RGBA 0x1908
+#define X_GL_UBYTE 0x1401
+#define X_GL_MIN 0x2801
+#define X_GL_MAG 0x2800
+#define X_GL_NEAREST 0x2600
+#define X_GL_FB_COMPLETE 0x8CD5
+#define X_GL_PACK_ALIGN 0x0D05
+
+static struct
+{
+   EGLDisplay (*GetDisplay)(void*); EGLBoolean (*Initialize)(EGLDisplay, EGLint*, EGLint*);
+   EGLBoolean (*BindAPI)(unsigned); EGLBoolean (*ChooseConfig)(EGLDisplay, const EGLint*, EGLConfig*, EGLint, EGLint*);
+   EGLContext (*CreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
+   EGLSurface (*CreatePbuffer)(EGLDisplay, EGLConfig, const EGLint*);
+   EGLBoolean (*MakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+   EGLBoolean (*DestroyContext)(EGLDisplay, EGLContext); EGLBoolean (*DestroySurface)(EGLDisplay, EGLSurface);
+   EGLBoolean (*Terminate)(EGLDisplay); void *(*GetProc)(const char*); EGLint (*GetError)(void);
+   void (*GenFramebuffers)(int, unsigned*); void (*BindFramebuffer)(unsigned, unsigned);
+   void (*GenTextures)(int, unsigned*); void (*BindTexture)(unsigned, unsigned);
+   void (*TexImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void*);
+   void (*TexParameteri)(unsigned, unsigned, int);
+   void (*FramebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int);
+   unsigned (*CheckFramebufferStatus)(unsigned);
+   void (*GenRenderbuffers)(int, unsigned*); void (*BindRenderbuffer)(unsigned, unsigned);
+   void (*RenderbufferStorage)(unsigned, unsigned, int, int);
+   void (*FramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned);
+   void (*ReadPixels)(int, int, int, int, unsigned, unsigned, void*);
+   void (*PixelStorei)(unsigned, int);
+   void (*DeleteFramebuffers)(int, const unsigned*); void (*DeleteTextures)(int, const unsigned*);
+   void (*DeleteRenderbuffers)(int, const unsigned*);
+} X;
+
+static void *rgos_try_open(const char *const *names, const char *dir)
+{
+   char path[256];
+   void *h = NULL;
+   int i;
+   for (i = 0; names[i] && !h; i++)
+   {
+      if (dir && *dir)
+      {
+         snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+         h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+      }
+      if (!h)
+         h = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
+   }
+   return h;
+}
+
+static void *rgos_sym(rgos_t *g, const char *name)
+{
+   void *p = g->gles_lib ? dlsym(g->gles_lib, name) : NULL;
+   if (!p && g->egl_lib)
+      p = dlsym(g->egl_lib, name);
+   if (!p && X.GetProc)
+      p = X.GetProc(name);
+   return p;
+}
+
+static void rgos_hw_free(rgos_t *g)
+{
+   if (g->dpy && X.MakeCurrent)
+   {
+      if (g->ctx && g->fbo)
+      {
+         X.MakeCurrent(g->dpy, g->surf, g->surf, g->ctx);
+         if (g->fbo) X.DeleteFramebuffers(1, &g->fbo);
+         if (g->tex) X.DeleteTextures(1, &g->tex);
+         if (g->rbo) X.DeleteRenderbuffers(1, &g->rbo);
+      }
+      X.MakeCurrent(g->dpy, NULL, NULL, NULL);
+      if (g->ctx)  X.DestroyContext(g->dpy, g->ctx);
+      if (g->surf) X.DestroySurface(g->dpy, g->surf);
+      X.Terminate(g->dpy);
+   }
+   /* the vendor libraries stay loaded: unloading a PowerVR/Mali user-space driver is not safe */
+   free(g->rb);
+   g->rb = NULL; g->ctx = g->surf = g->dpy = NULL; g->fbo = g->tex = g->rbo = 0; g->hwr = NULL;
+}
+
+static uintptr_t rgos_hw_get_fbo(void *data)
+{
+   rgos_t *g = (rgos_t*)data;
+   return g ? (uintptr_t)g->fbo : 0;
+}
+
+static retro_proc_address_t rgos_hw_get_proc(void *data, const char *sym)
+{
+   rgos_t *g = (rgos_t*)data;
+   return g ? (retro_proc_address_t)rgos_sym(g, sym) : NULL;
+}
+
+/* Bring up EGL + GLES and the FBO the core renders into. Returns 1 on success. */
+static int rgos_hw_init(rgos_t *g, const video_info_t *video, struct retro_hw_render_callback *hwr)
+{
+   static const char *const egl_names[]  = { "libEGL.so.1", "libEGL.so", NULL };
+   static const char *const gles_names[] = { "libGLESv2.so.2", "libGLESv2.so", NULL };
+   const char *dir = getenv("RGOS_GPU_LIBDIR");
+   EGLint maj = 0, min = 0, n = 0;
+   EGLint cfg_attr[] = { X_EGL_SURFACE_TYPE, X_EGL_PBUFFER_BIT, X_EGL_RENDERABLE_TYPE, X_EGL_ES3_BIT,
+      X_EGL_RED, 8, X_EGL_GREEN, 8, X_EGL_BLUE, 8, X_EGL_ALPHA, 8, X_EGL_NONE };
+   EGLint pb_attr[] = { X_EGL_WIDTH, 1, X_EGL_HEIGHT, 1, X_EGL_NONE };
+   int want3 = hwr->context_type != RETRO_HW_CONTEXT_OPENGLES2, ver = 2, attempt;
+   unsigned scale = video && video->input_scale ? video->input_scale : 2;
+   unsigned long long ms;
+
+   memset(&X, 0, sizeof X);
+   g->egl_lib  = rgos_try_open(egl_names, dir);
+   g->gles_lib = rgos_try_open(gles_names, dir);
+   if (!g->egl_lib || !g->gles_lib)
+   {
+      RARCH_ERR("[RG OS] GPU libraries missing (%s%s): stage them with tools/grab_gpu.sh. dlerror: %s\n",
+            g->egl_lib ? "" : "libEGL ", g->gles_lib ? "" : "libGLESv2", dlerror());
+      return 0;
+   }
+#define LOADX(f, n) do { *(void**)&X.f = rgos_sym(g, n); if (!X.f) { RARCH_ERR("[RG OS] GPU library lacks %s\n", n); return 0; } } while (0)
+   *(void**)&X.GetProc = dlsym(g->egl_lib, "eglGetProcAddress");
+   LOADX(GetDisplay, "eglGetDisplay");           LOADX(Initialize, "eglInitialize");
+   LOADX(BindAPI, "eglBindAPI");                 LOADX(ChooseConfig, "eglChooseConfig");
+   LOADX(CreateContext, "eglCreateContext");     LOADX(CreatePbuffer, "eglCreatePbufferSurface");
+   LOADX(MakeCurrent, "eglMakeCurrent");         LOADX(DestroyContext, "eglDestroyContext");
+   LOADX(DestroySurface, "eglDestroySurface");   LOADX(Terminate, "eglTerminate");
+   LOADX(GetError, "eglGetError");
+   LOADX(GenFramebuffers, "glGenFramebuffers");  LOADX(BindFramebuffer, "glBindFramebuffer");
+   LOADX(GenTextures, "glGenTextures");          LOADX(BindTexture, "glBindTexture");
+   LOADX(TexImage2D, "glTexImage2D");            LOADX(TexParameteri, "glTexParameteri");
+   LOADX(FramebufferTexture2D, "glFramebufferTexture2D");
+   LOADX(CheckFramebufferStatus, "glCheckFramebufferStatus");
+   LOADX(GenRenderbuffers, "glGenRenderbuffers"); LOADX(BindRenderbuffer, "glBindRenderbuffer");
+   LOADX(RenderbufferStorage, "glRenderbufferStorage");
+   LOADX(FramebufferRenderbuffer, "glFramebufferRenderbuffer");
+   LOADX(ReadPixels, "glReadPixels");            LOADX(PixelStorei, "glPixelStorei");
+   LOADX(DeleteFramebuffers, "glDeleteFramebuffers"); LOADX(DeleteTextures, "glDeleteTextures");
+   LOADX(DeleteRenderbuffers, "glDeleteRenderbuffers");
+#undef LOADX
+
+   g->dpy = X.GetDisplay(NULL);                  /* EGL_DEFAULT_DISPLAY */
+   if (!g->dpy || !X.Initialize(g->dpy, &maj, &min))
+   {
+      RARCH_ERR("[RG OS] eglInitialize failed (egl error 0x%x): is the GPU kernel module loaded (/dev/pvrsrvkm)?\n",
+            (unsigned)X.GetError());
+      g->dpy = NULL;
+      return 0;
+   }
+   RARCH_LOG("[RG OS] EGL %d.%d initialised\n", (int)maj, (int)min);
+   X.BindAPI(X_EGL_ES_API);
+
+   /* Try ES3 first when the core allows it, then ES2; if no pbuffer config has a depth/stencil buffer the core's
+    * own FBO attachment is used (see below), so none is requested here. */
+   for (attempt = 0; attempt < 2 && !g->ctx; attempt++)
+   {
+      ver = (want3 && attempt == 0) ? 3 : 2;
+      cfg_attr[3] = ver == 3 ? X_EGL_ES3_BIT : X_EGL_ES2_BIT;
+      n = 0;
+      if (!X.ChooseConfig(g->dpy, cfg_attr, &g->cfg, 1, &n) || n < 1)
+      {
+         RARCH_WARN("[RG OS] no pbuffer config for GLES %d\n", ver);
+         continue;
+      }
+      {
+         EGLint ca[] = { X_EGL_CTX_VER, ver, X_EGL_NONE };
+         g->ctx = X.CreateContext(g->dpy, g->cfg, NULL, ca);
+      }
+      if (!g->ctx)
+         RARCH_WARN("[RG OS] eglCreateContext GLES %d failed (0x%x)\n", ver, (unsigned)X.GetError());
+   }
+   if (!g->ctx)
+      return 0;
+   g->surf = X.CreatePbuffer(g->dpy, g->cfg, pb_attr);
+   if (!g->surf || !X.MakeCurrent(g->dpy, g->surf, g->surf, g->ctx))
+   {
+      RARCH_ERR("[RG OS] cannot make the GLES context current (0x%x)\n", (unsigned)X.GetError());
+      return 0;
+   }
+
+   /* The FBO is the maximum size the core announced: RARCH_SCALE_BASE (256) * input_scale on both axes. */
+   g->fbo_w = g->fbo_h = scale * 256u;
+   if (g->fbo_w < 640) g->fbo_w = g->fbo_h = 640;
+   X.GenTextures(1, &g->tex);
+   X.BindTexture(X_GL_TEXTURE_2D, g->tex);
+   X.TexParameteri(X_GL_TEXTURE_2D, X_GL_MIN, X_GL_NEAREST);
+   X.TexParameteri(X_GL_TEXTURE_2D, X_GL_MAG, X_GL_NEAREST);
+   X.TexImage2D(X_GL_TEXTURE_2D, 0, X_GL_RGBA, (int)g->fbo_w, (int)g->fbo_h, 0, X_GL_RGBA, X_GL_UBYTE, NULL);
+   X.GenFramebuffers(1, &g->fbo);
+   X.BindFramebuffer(X_GL_FRAMEBUFFER, g->fbo);
+   X.FramebufferTexture2D(X_GL_FRAMEBUFFER, X_GL_COLOR_ATT0, X_GL_TEXTURE_2D, g->tex, 0);
+   if (hwr->depth || hwr->stencil)
+   {
+      X.GenRenderbuffers(1, &g->rbo);
+      X.BindRenderbuffer(X_GL_RENDERBUFFER, g->rbo);
+      X.RenderbufferStorage(X_GL_RENDERBUFFER, hwr->stencil ? X_GL_DEPTH24_STENCIL8 : X_GL_DEPTH16,
+            (int)g->fbo_w, (int)g->fbo_h);
+      X.FramebufferRenderbuffer(X_GL_FRAMEBUFFER, hwr->stencil ? X_GL_DEPTH_STENCIL_ATT : X_GL_DEPTH_ATT,
+            X_GL_RENDERBUFFER, g->rbo);
+   }
+   if (X.CheckFramebufferStatus(X_GL_FRAMEBUFFER) != X_GL_FB_COMPLETE)
+   {
+      RARCH_ERR("[RG OS] the %ux%u render target is not complete\n", g->fbo_w, g->fbo_h);
+      return 0;
+   }
+   ms = (unsigned long long)g->fbo_w * g->fbo_h * 4;
+   g->rb = (unsigned char*)malloc((size_t)ms);
+   if (!g->rb)
+      return 0;
+   g->rb_cap  = (size_t)ms;
+   g->hwr     = hwr;
+   g->hw_flip = hwr->bottom_left_origin ? 1 : 0;
+   RARCH_LOG("[RG OS] hardware rendering: GLES %d, %ux%u target, %s origin\n", ver, g->fbo_w, g->fbo_h,
+         g->hw_flip ? "bottom-left" : "top-left");
+   if (hwr->context_reset)
+      hwr->context_reset();          /* the GL drivers do this themselves; the core now creates its GL objects */
+   return 1;
+}
+#define RGOS_POKE_FB  rgos_hw_get_fbo
+#define RGOS_POKE_GPA rgos_hw_get_proc
+#else
+#define RGOS_POKE_FB  NULL
+#define RGOS_POKE_GPA NULL
+#endif /* RGOS_HW_GLES */
 
 static void *rgos_init(const video_info_t *video)
 {
@@ -149,6 +420,17 @@ static void *rgos_init(const video_info_t *video)
    env = getenv("RGOS_ASPECT");
    g->aspect = env ? (float)atof(env) : 0.0f;
    rgos_clear(g);
+#ifdef RGOS_HW_GLES
+   if (video_driver_is_hw_context())
+   {
+      struct retro_hw_render_callback *hwr = video_driver_get_hw_context();
+      if (!hwr || !rgos_hw_init(g, video, hwr))
+      {
+         rgos_hw_free(g);
+         goto fail;
+      }
+   }
+#endif
    return g;
 
 fail:
@@ -170,6 +452,25 @@ static bool rgos_frame(void *data, const void *frame,
 
    if (!g || !frame || !sw || !sh)
       return true;
+#ifdef RGOS_HW_GLES
+   g->hw_rgba = 0;
+   if (frame == RETRO_HW_FRAME_BUFFER_VALID)
+   {
+      if (!g->hwr || sw > g->fbo_w || sh > g->fbo_h)
+         return true;
+      if (!g->quiet)
+      {
+         X.BindFramebuffer(X_GL_FRAMEBUFFER, g->fbo);
+         X.PixelStorei(X_GL_PACK_ALIGN, 4);
+         X.ReadPixels(0, 0, (int)sw, (int)sh, X_GL_RGBA, X_GL_UBYTE, g->rb);   /* blocks until the GPU is done */
+      }
+      frame      = g->rb;
+      pitch      = sw * 4;
+      g->hw_rgba = 1;
+   }
+   else if (g->hwr)
+      return true;                       /* a hardware core never hands over a software frame */
+#endif
 
    /* The launcher creates this file the moment the quit combo is pressed and plays its effect over the last frame
     * while RetroArch is still shutting down. Keep pacing, but stop drawing over the effect. */
@@ -187,6 +488,19 @@ static bool rgos_frame(void *data, const void *frame,
       g->conv     = t;
       g->conv_cap = (size_t)sw * sh;
    }
+#ifdef RGOS_HW_GLES
+   if (g->hw_rgba)
+   {
+      for (y = 0; y < (int)sh; y++)
+      {
+         const uint32_t *s = (const uint32_t*)((const unsigned char*)frame
+               + (size_t)(g->hw_flip ? (int)sh - 1 - y : y) * pitch);
+         for (x = 0; x < (int)sw; x++)      /* bytes are R, G, B, A */
+            g->conv[(size_t)y * sw + x] = rgos_pack(g, s[x] & 255, (s[x] >> 8) & 255, (s[x] >> 16) & 255);
+      }
+   }
+   else
+#endif
    if (g->rgb32)
    {
       for (y = 0; y < (int)sh; y++)
@@ -348,6 +662,9 @@ static void rgos_free(void *data)
       return;
    /* The last frame is deliberately left on the panel: when a game quits, the launcher grabs it and plays the
     * static / CRT switch-off effect over it, so clearing here would leave it nothing to play on. */
+#ifdef RGOS_HW_GLES
+   rgos_hw_free(g);
+#endif
    close(g->fd);
    free(g->bb); free(g->conv); free(g->xmap); free(g->ymap);
    free(g);
@@ -367,8 +684,8 @@ static const video_poke_interface_t rgos_poke_interface = {
    NULL, /* get_video_output_size */
    NULL, /* get_video_output_prev */
    NULL, /* get_video_output_next */
-   NULL, /* get_current_framebuffer */
-   NULL, /* get_proc_address */
+   RGOS_POKE_FB,  /* get_current_framebuffer */
+   RGOS_POKE_GPA, /* get_proc_address */
    NULL, /* set_aspect_ratio */
    NULL, /* apply_state_changes */
    NULL, /* set_texture_frame */
